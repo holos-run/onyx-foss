@@ -27,11 +27,18 @@ Deploy from `backend/`. It is the build context of the api image, which
 ```sh
 cd backend
 fly apps create <app> --kind onyx-standalone
-fly secrets set -a <app> POSTGRES_HOST=... POSTGRES_USER=... POSTGRES_PASSWORD=... \
-  POSTGRES_DB=... USER_AUTH_SECRET="$(openssl rand -hex 32)" \
-  WEB_DOMAIN=https://<app>.<apps domain> POSTGRES_CA_PEM="$(cat ca.crt)"
-fly deploy -a <app> --config ../deployment/fly/fly.standalone.toml
+fly deploy -a <app> --config ../deployment/fly/fly.standalone.toml --ha=false
 ```
+
+The onyx-standalone kind makes the app's database and writes its fly secrets:
+`POSTGRES_HOST`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`,
+`POSTGRES_CA_PEM`, `USER_AUTH_SECRET` and `WEB_DOMAIN`. Deploy one Machine
+(`--ha=false`), since two would run `alembic upgrade head` on one database at
+once.
+
+`backend/compose.standalone.yaml` and `backend/compose.preview.yaml` are
+symlinks to the files here. flyctl flattens the config it reads, and then
+looks for the compose file in the current directory, `backend/`.
 
 For a preview, create the app with `--kind onyx-preview --root <layer>` and
 deploy with `fly.preview.toml`.
