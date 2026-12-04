@@ -47,7 +47,7 @@ primary_region = 'mar'
 
 [[vm]]
   cpu_kind = 'shared'
-  cpus = 4
+  cpus = 3
   memory = '6gb'
 
 [holos]
