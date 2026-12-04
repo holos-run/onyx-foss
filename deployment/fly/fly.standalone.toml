@@ -1,0 +1,54 @@
+# fly.toml for an Onyx preview that holds its own data (kind onyx-standalone).
+# Deploy from backend/, which is the build context:
+#
+#   cd backend && fly deploy -a <app> --config ../deployment/fly/fly.standalone.toml
+#
+# Every key in [env] reaches every container and counts toward the 32 env
+# entries a container may have. README.md counts them. Per-app values and
+# secrets are fly secrets, which the init helper adds at boot outside that count.
+
+primary_region = 'mar'
+
+[build]
+  dockerfile = '../../backend/Dockerfile'
+  build-target = 'runtime'
+  [build.compose]
+    file = 'compose.standalone.yaml'
+
+[env]
+  AUTH_TYPE = 'basic'
+  # Onyx Lite: no vector DB, no model server, no Valkey, no object store.
+  DISABLE_VECTOR_DB = 'true'
+  DISABLE_MODEL_SERVER = 'true'
+  FILE_STORE_BACKEND = 'postgres'
+  CACHE_BACKEND = 'postgres'
+  AUTH_BACKEND = 'postgres'
+  # PostgreSQL by TLS passthrough, which only direct TLS reaches. The api and
+  # mcp commands write POSTGRES_CA_PEM to POSTGRES_SSLROOTCERT before they start.
+  PGSSLNEGOTIATION = 'direct'
+  POSTGRES_SSLMODE = 'verify-full'
+  POSTGRES_SSLROOTCERT = '/tmp/postgres-ca.crt'
+  # No downloads at runtime: the tokenizers, tiktoken and litellm's cost map
+  # are in the image.
+  HF_HUB_OFFLINE = '1'
+  LITELLM_LOCAL_MODEL_COST_MAP = 'True'
+  DISABLE_TELEMETRY = 'true'
+  # Skips the LLM config, price table and release-note fetches from GitHub.
+  ONYX_AIRGAPPED = 'true'
+  # machines-api mounts the egress gateway's trust bundle and sets SSL_CERT_FILE;
+  # Python's requests reads only its own variable.
+  REQUESTS_CA_BUNDLE = '/machines-egress-trust/trust-bundle.pem'
+
+[http_service]
+  internal_port = 80
+  auto_stop_machines = 'suspend'
+  auto_start_machines = true
+  min_machines_running = 0
+
+[[vm]]
+  cpu_kind = 'shared'
+  cpus = 4
+  memory = '6gb'
+
+[holos]
+  kind = 'onyx-standalone'

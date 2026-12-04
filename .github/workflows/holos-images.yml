@@ -1,0 +1,76 @@
+# Builds the two images that the holos-run fork's fly deploys copy from
+# ghcr.io/holos-run (deployment/fly/README.md): nginx with Onyx's config for
+# 127.0.0.1, and the model server with CPU torch and the default embedding
+# model. It does not build the web image: deploys use DanswerAI's published
+# onyxdotapp/onyx-web-server. The api image is built by fly deploy itself.
+#
+# It builds only holos-* branches, which the fork's ruleset protects. A manual
+# run from any other ref is skipped.
+name: Holos images
+
+on:
+  push:
+    branches:
+      - "holos-*"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: holos-images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: startsWith(github.ref, 'refs/heads/holos-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: onyx-nginx
+            context: deployment
+            file: deployment/fly/nginx/Dockerfile
+          - image: onyx-model-server
+            context: backend
+            file: deployment/fly/model-server/Dockerfile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+
+      - uses: docker/login-action@c99871dec2022cc055c062a10cc1a1310835ceb4 # v4.3.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/holos-run/${{ matrix.image }}
+          # The branch name, and sha-<long sha> for each commit.
+          tags: |
+            type=ref,event=branch
+            type=sha,prefix=sha-,format=long
+          labels: |
+            org.opencontainers.image.source=https://github.com/holos-run/onyx-foss
+            org.opencontainers.image.licenses=MIT
+
+      - uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          build-args: |
+            ONYX_VERSION=${{ github.ref_name }}

@@ -1,0 +1,41 @@
+# nginx for Onyx on fly and Substrate: Onyx's own config, rendered at build time
+# for upstreams on 127.0.0.1, since every container of a Machine shares one
+# network and a Substrate container has no host aliases. flyctl drops directory
+# mounts, so the config is in the image, not mounted.
+#
+# Build context: deployment/ (the image reads data/nginx and fly/nginx).
+#   docker buildx build -f deployment/fly/nginx/Dockerfile deployment
+FROM docker.io/library/nginx:1.30.7-alpine@sha256:caf4e1e032a20f9c3c5e28fc7f25ffd768ad8677b4975c54193075997b3a97e3
+
+LABEL org.opencontainers.image.source="https://github.com/holos-run/onyx-foss" \
+      org.opencontainers.image.description="nginx for Onyx with upstreams on 127.0.0.1, for fly deploys on Holos" \
+      org.opencontainers.image.licenses="MIT"
+
+ENV ONYX_BACKEND_API_HOST=127.0.0.1 \
+    ONYX_WEB_SERVER_HOST=127.0.0.1 \
+    ONYX_MCP_SERVER_HOST=127.0.0.1 \
+    NGINX_PROXY_CONNECT_TIMEOUT=300 \
+    NGINX_PROXY_SEND_TIMEOUT=300 \
+    NGINX_PROXY_READ_TIMEOUT=300
+
+COPY data/nginx/app.conf.template \
+     data/nginx/mcp.conf.inc.template \
+     data/nginx/mcp_upstream.conf.inc.template \
+     /tmp/onyx-nginx/
+
+# The same substitution as data/nginx/run-nginx.sh with MCP_SERVER_ENABLED=true.
+# The webhook routes are left out: no webhook server runs, and they name a
+# resolver (127.0.0.11) that only Docker has.
+# hadolint ignore=SC2016
+RUN rm -f /etc/nginx/conf.d/default.conf && \
+    cd /tmp/onyx-nginx && \
+    envsubst '$ONYX_BACKEND_API_HOST $ONYX_WEB_SERVER_HOST $ONYX_MCP_SERVER_HOST $NGINX_PROXY_CONNECT_TIMEOUT $NGINX_PROXY_SEND_TIMEOUT $NGINX_PROXY_READ_TIMEOUT' \
+        < app.conf.template > /etc/nginx/conf.d/app.conf && \
+    envsubst '$ONYX_MCP_SERVER_HOST' < mcp_upstream.conf.inc.template > /etc/nginx/conf.d/mcp_upstream.conf.inc && \
+    envsubst '$ONYX_MCP_SERVER_HOST' < mcp.conf.inc.template > /etc/nginx/conf.d/mcp.conf.inc && \
+    echo "# No webhook server runs in a fly deploy." > /etc/nginx/conf.d/webhook.conf.inc && \
+    rm -rf /tmp/onyx-nginx && \
+    nginx -t
+
+EXPOSE 80
+CMD ["nginx", "-g", "daemon off;"]

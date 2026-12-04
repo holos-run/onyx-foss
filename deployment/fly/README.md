@@ -1,0 +1,223 @@
+# Onyx on fly, for Holos
+
+This directory deploys Onyx with the holos-run fork of `fly` onto machines-api,
+which runs each compose service as a container of one Machine, a Substrate
+actor. The stock compose in `deployment/docker_compose/` cannot deploy that
+way, for the reasons in [Rules](#rules).
+
+Holos does not build or publish the web image. See [The web image](#the-web-image).
+
+| File | What it is |
+| --- | --- |
+| `compose.standalone.yaml`, `fly.standalone.toml` | A preview that holds its own data (kind `onyx-standalone`). Onyx Lite on the preview's own PostgreSQL. |
+| `compose.preview.yaml`, `fly.preview.toml` | A preview that joins a persistence layer (kind `onyx-preview`). |
+| `nginx/Dockerfile` | `ghcr.io/holos-run/onyx-nginx`: nginx with Onyx's config from `deployment/data/nginx`, rendered for upstreams on `127.0.0.1`. |
+| `model-server/Dockerfile` | `ghcr.io/holos-run/onyx-model-server`: the model server with CPU torch and the default embedding model in the image. |
+| `../../.github/workflows/holos-images.yml` | Builds both images on a push to a `holos-*` branch, tagged with the branch and `sha-<long sha>`. |
+
+> [!WARNING]
+> TODO: the two `ghcr.io/holos-run/*` images in the compose files are named by
+> tag alone. Once the Holos images workflow has published them, pin each as
+> `<tag>@sha256:<digest>`, as the web image is.
+
+## Deploy
+
+Deploy from `backend/`. It is the build context of the api image, which
+`fly deploy` builds from `backend/Dockerfile`, target `runtime`:
+
+```sh
+cd backend
+fly apps create <app> --kind onyx-standalone
+fly secrets set -a <app> POSTGRES_HOST=... POSTGRES_USER=... POSTGRES_PASSWORD=... \
+  POSTGRES_DB=... USER_AUTH_SECRET="$(openssl rand -hex 32)" \
+  WEB_DOMAIN=https://<app>.<apps domain> POSTGRES_CA_PEM="$(cat ca.crt)"
+fly deploy -a <app> --config ../deployment/fly/fly.standalone.toml
+```
+
+For a preview, create the app with `--kind onyx-preview --root <layer>` and
+deploy with `fly.preview.toml`.
+
+## The containers
+
+| Container | Image | Listens on | standalone | preview |
+| --- | --- | --- | --- | --- |
+| `app` | `ghcr.io/holos-run/onyx-nginx` | `:80` | yes | yes |
+| `api` | built by `fly deploy` (`build`) | `127.0.0.1:8080` | yes, runs `alembic upgrade head` first | yes, no migration |
+| `mcp` | the built image (`image: "."`) | `127.0.0.1:8090` | yes | yes |
+| `web` | `onyxdotapp/onyx-web-server` | `127.0.0.1:3000` | yes | yes |
+| `model` | `ghcr.io/holos-run/onyx-model-server` | `0.0.0.0:9000` | no | yes |
+
+The nginx container is named `app`. machines-api puts the wake probe on the
+container named `app`, and the router sends traffic to port 80. The other
+containers listen on loopback alone, except the model server: Onyx hard-codes
+its bind address to `0.0.0.0`. That is accepted. The router sends only port 80
+to the actor, and the model server holds no data and needs no credentials: it
+answers embedding requests, without authentication.
+
+### gutenberg-mcp
+
+The onyx-standalone kind's plan lists gutenberg-mcp, an MCP server that Onyx's
+agents call. It is not in either compose, because there is no image of it in a
+registry machines-api copies from (`ghcr.io/holos-run/*`,
+`docker.io/onyxdotapp/*`). To add it:
+
+1. Build `cyanheads/gutenberg-mcp-server` to `ghcr.io/holos-run/gutenberg-mcp`.
+2. Add a `gutenberg` service with that image, listening on `127.0.0.1:3010`.
+3. Set `MCP_SERVER_ALLOW_PRIVATE_NETWORK=true` and `MCP_SERVER_ALLOW_LOOPBACK=true`
+   on `api`, since Onyx refuses an MCP server on a loopback address otherwise.
+4. Allow `gutendex.com` and `www.gutenberg.org` in the kind's egress.
+
+The persistence layer runs the Celery `background` workers, the indexing model
+server, `alembic upgrade head` and `setup_onyx`, once for every preview on it.
+A preview sets `SKIP_SETUP_ONYX_ON_STARTUP=true`, and its api command has no
+migration.
+
+## Rules
+
+flyctl and machines-api set these limits. The files keep them.
+
+- **One build.** Only one service may have `build`. `api` builds, and `mcp`
+  runs the same image with `image: "."`, which flyctl replaces with the built
+  image.
+- **Images.** A container image is the built one, or one that machines-api
+  copies from `ghcr.io/holos-run/*` or `docker.io/onyxdotapp/*`. The copy is
+  by digest, at most 4096 MB. The stock CUDA model server is about 4.4 GB, so
+  the fork builds a CPU one.
+- **No files.** flyctl drops directory mounts, and machines-api refuses
+  files. The nginx config is in its image. The PostgreSQL CA comes as the fly
+  secret `POSTGRES_CA_PEM`, and the `api` and `mcp` commands write it to
+  `POSTGRES_SSLROOTCERT` before Onyx reads its configuration. In a preview they
+  also write the Valkey CA, `REDIS_CA_PEM`, to `REDIS_SSL_CA_CERTS`.
+- **Refused keys.** machines-api refuses `healthcheck`, `depends_on`, `user`,
+  `secrets` and `env_from`. flyctl refuses `restart: unless-stopped`.
+- **No interpolation, no `env_file`.** flyctl reads `environment` only as a
+  map, and passes `${...}` to the container as written. The commands use
+  `$VAR` on purpose: the container's shell expands it. These files are not
+  for docker compose.
+- **`command` is a list.** flyctl sends a string command as one argument.
+- **127.0.0.1.** The containers share one network, and a Substrate container
+  has no host aliases, so every upstream is `127.0.0.1`.
+- **32 env entries a container**, counting fly.toml's `[env]`, which every
+  container gets, and what machines-api adds. Secrets do not count: the init
+  helper fetches them and sets them at boot.
+
+## The env budget
+
+Each container gets fly.toml's `[env]`, `FLY_PROCESS_GROUP`, `PRIMARY_REGION`
+and, for a kind with a credential, `SSL_CERT_FILE` from machines-api. Both
+kinds list the Anthropic credential.
+
+| Container | `[env]` (standalone / preview) | flyctl | machines-api | Its own | Total, standalone | Total, preview |
+| --- | --- | --- | --- | --- | --- | --- |
+| `app` | 14 / 18 | 2 | 1 | 0 | 17 | 21 |
+| `api` | 14 / 18 | 2 | 1 | 0 | 17 | 21 |
+| `mcp` | 14 / 18 | 2 | 1 | 3 | 20 | 24 |
+| `web` | 14 / 18 | 2 | 1 | 2 | 19 | 23 |
+| `model` | - / 18 | 2 | 1 | 0 | - | 21 |
+
+`[env]` holds 14 entries in `fly.standalone.toml` and 18 in
+`fly.preview.toml`. Every container is under 32, so nothing moves to a file.
+The values that differ for each app, and the credentials, are fly secrets:
+
+| Secret | standalone | preview | What it is |
+| --- | --- | --- | --- |
+| `POSTGRES_HOST`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | yes | yes | The CNPG `-rw` Service, `<cluster>-rw.<ns>.svc.cluster.local`, and its app user. The host must match the server certificate (`verify-full`). |
+| `POSTGRES_CA_PEM` | yes | yes | The CNPG cluster's CA certificate, PEM. |
+| `USER_AUTH_SECRET` | yes | yes | Signs Onyx's tokens; the api refuses to start without it. Shared by every preview of a layer. |
+| `ENCRYPTION_KEY_SECRET` | optional | optional | Protects nothing today: the MIT edition ignores it. `onyx/utils/encryption.py` stores connector and provider secrets as plain text and logs a warning when a key is set. It takes effect only if the Enterprise backend comes back; then every preview of a layer must share it. |
+| `WEB_DOMAIN` | yes | yes | `https://<app>.<apps domain>`. |
+| `REDIS_HOST`, `REDIS_PASSWORD` | no | yes | The layer's Valkey Service. The host must match the server certificate (`REDIS_SSL_CHECK_HOSTNAME=true`). |
+| `REDIS_CA_PEM` | no | yes | The CA of the layer's Valkey certificate, PEM. |
+| `OPENSEARCH_HOST`, `OPENSEARCH_ADMIN_PASSWORD` | no | yes | The layer's OpenSearch app on the router. |
+| `S3_ENDPOINT_URL`, `S3_AWS_ACCESS_KEY_ID`, `S3_AWS_SECRET_ACCESS_KEY` | no | yes | The layer's RustFS app, `http://<layer>-rustfs.<apps domain>`. |
+
+**Every fly secret reaches every container**, including nginx and the web
+image, which DanswerAI builds. machines-api gives each container all of the
+app's secrets, as Fly does when a container names none, and the compose cannot
+narrow that (`secrets` is refused). Trust the web image with the database
+password, the encryption key and the rest, or do not deploy it.
+
+## Data
+
+- **PostgreSQL** by TLS passthrough, which only direct TLS reaches:
+  `PGSSLNEGOTIATION=direct`, which libpq 17 (psycopg2-binary 2.9.11) and
+  asyncpg read from the environment, and `POSTGRES_SSLMODE=verify-full`.
+  PostgreSQL 17 and later refuse direct TLS without ALPN `postgresql`, which
+  `create_pg_ssl_context` sets for asyncpg.
+- **Valkey** by TLS passthrough with `REDIS_SSL=true`, verified:
+  `REDIS_SSL_CERT_REQS=required` against `REDIS_SSL_CA_CERTS`, with
+  `REDIS_SSL_CHECK_HOSTNAME=true`. Onyx's redis pool passes all three to
+  redis-py. Only `api` and `mcp` use Valkey; the model server does not, and the
+  Celery workers run in the layer.
+- **OpenSearch** through the router over HTTP: `OPENSEARCH_USE_SSL=false`,
+  port 80.
+- **RustFS** through the router over HTTP: `FILE_STORE_BACKEND=s3`.
+- **Anthropic.** Set a placeholder key in Onyx's Anthropic provider. The egress
+  gateway puts the real key in `x-api-key`. machines-api sets `SSL_CERT_FILE`
+  to the gateway's trust bundle; `REQUESTS_CA_BUNDLE` points Python's
+  `requests` at the same file.
+
+## No downloads at runtime
+
+- The backend image holds the nomic and granite tokenizers and tiktoken's
+  `cl100k_base`. The model-server image holds the granite weights at the
+  revision `shared_configs/embedding_models.py` pins.
+- `HF_HUB_OFFLINE=1` keeps the Hugging Face libraries off huggingface.co.
+- `LITELLM_LOCAL_MODEL_COST_MAP=True` keeps litellm from fetching its cost map
+  from GitHub at import.
+- `ONYX_AIRGAPPED=true` skips Onyx's fetches of LLM configs, price tables and
+  release notes from GitHub.
+- `DISABLE_TELEMETRY=true` turns off Onyx's telemetry.
+
+Left as it is, and refused by the egress allow list if reached:
+
+- `tiktoken.encoding_for_model` for an embedding provider other than the
+  self-hosted one, such as OpenAI's, can fetch an encoding other than
+  `cl100k_base`. The demo embeds with the self-hosted model.
+- The admin page that lists Onyx versions asks Docker Hub.
+- Connectors fetch what they index. In a preview, indexing runs in the layer.
+
+## The web image
+
+`onyxdotapp/onyx-web-server` is DanswerAI's build of `onyx-dot-app/onyx`, not of
+this fork. Its labels say `org.opencontainers.image.licenses=NOASSERTION`, and
+that it holds the code of both the Community and the Enterprise editions:
+without a contract with DanswerAI, the Enterprise features may not be used
+outside personal development or testing.
+
+- Holos never builds or publishes it. machines-api copies it, by digest, into
+  the customer's own Quay organization, as it copies any allowed image.
+- These files never set an Enterprise switch: not
+  `NEXT_PUBLIC_ENABLE_PAID_EE_FEATURES` (a build-time value in the web image),
+  and no license. The backend built from this fork has no `ee.onyx`, so it runs
+  as the Community Edition.
+- If DanswerAI asks, the fork strips the remaining Enterprise pieces from what
+  it ships.
+
+The web image and the api come from the same upstream commit:
+`nightly-latest-20261204` is labelled with `onyx-dot-app/onyx` revision
+`181eea91`, "fix(llm): complete Bedrock model catalog coverage across AWS
+regions (#19046)", which is the mirror commit this branch starts from. They
+still differ in what the mirror and the fork change: the mirror strips the
+Enterprise backend, and the fork adds its own commits. Each rebase brings a
+new skew to check.
+
+## SKIP_SETUP_ONYX_ON_STARTUP
+
+The variable is a fork patch. It is documented in
+`deployment/docker_compose/env.template` (and its copy that a hook keeps in
+`cli/internal/deploy/deployfiles/embedded/`), which the env drift check reads, and
+here. It is not in the Helm chart or in `documentation/`, so the fork differs
+from upstream in as few files as possible, which keeps rebases simple.
+
+## Updating after a rebase
+
+- Keep `model-server/Dockerfile` equal to `backend/Dockerfile.model_server` in
+  its base digest, uv, copied files and model revision. Its build fails if
+  `requirements/model_server.txt` no longer pins the torch version of its CPU
+  wheel.
+- Move the web image to the nightly built from the upstream commit the rebase
+  starts from, as `<tag>@sha256:<digest>`. Check its
+  `org.opencontainers.image.revision` label.
+- Move the `ghcr.io/holos-run/*` images in both compose files to the new
+  branch, then pin them by digest once the workflow has published them.

@@ -92,6 +92,15 @@ DISABLE_USER_KNOWLEDGE = os.environ.get("DISABLE_USER_KNOWLEDGE", "").lower() ==
 # are disabled but core chat, tools, user file uploads, and Projects still work.
 DISABLE_VECTOR_DB = os.environ.get("DISABLE_VECTOR_DB", "").lower() == "true"
 
+# Skips setup_onyx when the api server starts. setup_onyx writes the default
+# credential and connector, the LLM and search settings, and creates the
+# document index. Previews that share one database and document index set this,
+# and the database's owner runs setup_onyx once, so concurrent starts do not
+# race on those writes. Migrations are separate: they run from the command.
+SKIP_SETUP_ONYX_ON_STARTUP = (
+    os.environ.get("SKIP_SETUP_ONYX_ON_STARTUP", "").lower() == "true"
+)
+
 # Hides the "Powered by Onyx" tagline on Enterprise deployments. Do not set
 # without explicit permission from Onyx.
 HIDE_ONYX_BRANDING = os.environ.get("HIDE_ONYX_BRANDING", "").lower() == "true"

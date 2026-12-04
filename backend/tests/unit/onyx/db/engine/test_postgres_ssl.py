@@ -247,10 +247,18 @@ def _issue_legacy_chain(out: str, prefix: str) -> tuple[str, str, str]:
     return ca_path, cert_path, key_path
 
 
-def _handshake(client_ctx: ssl.SSLContext, cert_path: str, key_path: str) -> None:
-    """Run a TLS handshake in memory; raises ssl.SSLError on failure."""
+def _handshake(
+    client_ctx: ssl.SSLContext,
+    cert_path: str,
+    key_path: str,
+    server_alpn: list[str] | None = None,
+) -> ssl.SSLObject:
+    """Run a TLS handshake in memory and return the server side; raises
+    ssl.SSLError on failure."""
     server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     server_ctx.load_cert_chain(cert_path, key_path)
+    if server_alpn:
+        server_ctx.set_alpn_protocols(server_alpn)
     c_in, c_out, s_in, s_out = (ssl.MemoryBIO() for _ in range(4))
     client = client_ctx.wrap_bio(c_in, c_out, server_hostname="db")
     server = server_ctx.wrap_bio(s_in, s_out, server_side=True)
@@ -267,7 +275,7 @@ def _handshake(client_ctx: ssl.SSLContext, cert_path: str, key_path: str) -> Non
         s_in.write(c_out.read())
         c_in.write(s_out.read())
         if all(done.values()):
-            return
+            return server
     raise AssertionError("handshake did not finish")
 
 
@@ -295,6 +303,26 @@ def test_asyncpg_verify_ca_accepts_server_cert_without_aki(
         _handshake(ctx, cert, key)
         with pytest.raises(ssl.SSLCertVerificationError):
             _handshake(ctx, other_cert, other_key)
+
+
+@pytest.mark.parametrize("mode", ["require", "verify-ca", "verify-full"])
+def test_asyncpg_context_offers_postgresql_alpn(mode: str, tmp_path: Path) -> None:
+    """PostgreSQL 17 refuses direct TLS without ALPN "postgresql", and asyncpg
+    sends none of its own, so the context must offer it."""
+    ca, cert, key = _issue_legacy_chain(str(tmp_path), "alpn")
+    with patch.dict(os.environ, {}, clear=False):
+        _clear_ssl_env()
+        os.environ["POSTGRES_SSLMODE"] = mode
+        if mode != "require":
+            os.environ["POSTGRES_SSLROOTCERT"] = ca
+        module = _reload_pg_ssl()
+        ctx = module.create_pg_ssl_context()
+        assert isinstance(ctx, ssl.SSLContext)
+        if mode == "verify-full":
+            # The test chain's server certificate has no subjectAltName.
+            ctx.check_hostname = False
+        server = _handshake(ctx, cert, key, server_alpn=["postgresql"])
+        assert server.selected_alpn_protocol() == "postgresql"
 
 
 # --- mutual TLS (client certificate) --------------------------------------

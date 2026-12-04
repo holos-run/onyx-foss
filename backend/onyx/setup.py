@@ -8,6 +8,7 @@ from onyx.configs.app_configs import (
     DOCUMENT_INDEX_NUM_ATTEMPTS_ON_STARTUP,
     INTEGRATION_TESTS_MODE,
     LOCAL_EMBEDDING_MODEL_STARTUP_TIMEOUT,
+    SKIP_SETUP_ONYX_ON_STARTUP,
 )
 from onyx.configs.constants import KV_REINDEX_KEY
 from onyx.configs.model_configs import (
@@ -83,6 +84,18 @@ logger = setup_logger()
 
 _STARTUP_EMBED_TEXT = "Onyx startup check"
 _STARTUP_RETRY_SECONDS = 10
+
+
+def setup_onyx_on_startup(db_session: Session, tenant_id: str) -> None:
+    """Run setup_onyx at api server start, unless SKIP_SETUP_ONYX_ON_STARTUP is
+    set because another process owns the database's setup."""
+    if SKIP_SETUP_ONYX_ON_STARTUP:
+        logger.notice(
+            "SKIP_SETUP_ONYX_ON_STARTUP is set — skipping setup_onyx; "
+            "the database's owner runs it."
+        )
+        return
+    setup_onyx(db_session, tenant_id)
 
 
 def setup_onyx(

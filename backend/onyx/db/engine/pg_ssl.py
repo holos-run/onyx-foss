@@ -13,6 +13,12 @@ Mutual TLS (``POSTGRES_SSLCERT`` / ``POSTGRES_SSLKEY``) presents a client
 certificate via libpq keys for psycopg2 and ``SSLContext.load_cert_chain`` for
 asyncpg.
 
+Direct TLS (``PGSSLNEGOTIATION=direct``, which both libpq 17 and asyncpg read
+from the environment) needs ALPN ``postgresql``, which the asyncpg context sets
+for ``require`` / ``verify-ca`` / ``verify-full``. The ``allow`` / ``prefer``
+mode strings and the IAM context carry no ALPN, so asyncpg cannot use direct TLS
+with them.
+
 IAM auth (when enabled) always takes precedence — it enforces its own TLS — so
 the explicit ``POSTGRES_SSL*`` settings only apply when IAM is off.
 """
@@ -34,6 +40,9 @@ from onyx.utils.tls import build_ssl_context
 # Modes that require an encrypted connection and therefore an explicit
 # SSLContext on the asyncpg side.
 _ENFORCED_SSL_MODES = frozenset({"require", "verify-ca", "verify-full"})
+
+# The ALPN protocol PostgreSQL 17 and later expect from a client.
+_POSTGRES_ALPN_PROTOCOL = "postgresql"
 
 
 def pg_ssl_psycopg2_connect_args() -> dict[str, str]:
@@ -107,4 +116,8 @@ def create_pg_ssl_context() -> ssl.SSLContext | str | None:
     # e.g. Cloud SQL GOOGLE_MANAGED_INTERNAL_CA certs without an Authority Key
     # Identifier. The chain and CA checks are unchanged.
     context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    # libpq 17 sends ALPN "postgresql" on every TLS connection, and PostgreSQL 17
+    # refuses direct TLS (PGSSLNEGOTIATION=direct) without it. asyncpg sends no
+    # ALPN of its own on a caller's context, so set it here.
+    context.set_alpn_protocols([_POSTGRES_ALPN_PROTOCOL])
     return context
