@@ -12,9 +12,8 @@ services:
   # nginx on port 80. machines-api puts the wake probe and the router's traffic
   # on the container named `app`.
   app:
-    # TODO: pin by digest, as <tag>@sha256:<digest>, once the Holos images workflow
-    # has published this tag.
-    image: ghcr.io/holos-run/onyx-nginx:holos-2026-12-04
+    # Pinned to the Holos images workflow's build of the fork's commit.
+    image: ghcr.io/holos-run/onyx-nginx:sha-df396d1cc14261f3a8399fae875fcc03a02c0062@sha256:40b586650ce44c612b56c3ac35bd6da104a7f5cc17423c8472e75e09ce3ecb87
 
   # The only service with `build`: flyctl builds backend/Dockerfile (target
   # runtime) as fly.preview.toml says, and runs it here and in `mcp`.
@@ -62,6 +61,5 @@ services:
   # MODEL_SERVER_HOST:9000 from fly.preview.toml. The granite weights are in the
   # image, and HF_HUB_OFFLINE keeps it off huggingface.co.
   model:
-    # TODO: pin by digest, as <tag>@sha256:<digest>, once the Holos images workflow
-    # has published this tag.
-    image: ghcr.io/holos-run/onyx-model-server:holos-2026-12-04
+    # Pinned to the Holos images workflow's build of the fork's commit.
+    image: ghcr.io/holos-run/onyx-model-server:sha-df396d1cc14261f3a8399fae875fcc03a02c0062@sha256:90ac988aec1f7e054f4ad50a702a2fb8bdedb3592c92e19d5e7c10f5364c949c

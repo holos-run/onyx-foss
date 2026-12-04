@@ -8,9 +8,8 @@ services:
   # nginx on port 80. machines-api puts the wake probe and the router's traffic
   # on the container named `app`.
   app:
-    # TODO: pin by digest, as <tag>@sha256:<digest>, once the Holos images workflow
-    # has published this tag.
-    image: ghcr.io/holos-run/onyx-nginx:holos-2026-12-04
+    # Pinned to the Holos images workflow's build of the fork's commit.
+    image: ghcr.io/holos-run/onyx-nginx:sha-df396d1cc14261f3a8399fae875fcc03a02c0062@sha256:40b586650ce44c612b56c3ac35bd6da104a7f5cc17423c8472e75e09ce3ecb87
 
   # The only service with `build`: flyctl builds backend/Dockerfile (target
   # runtime) as fly.standalone.toml says, and runs it here and in `mcp`.

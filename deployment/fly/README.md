@@ -15,10 +15,9 @@ Holos does not build or publish the web image. See [The web image](#the-web-imag
 | `model-server/Dockerfile` | `ghcr.io/holos-run/onyx-model-server`: the model server with CPU torch and the default embedding model in the image. |
 | `../../.github/workflows/holos-images.yml` | Builds both images on a push to a `holos-*` branch, tagged with the branch and `sha-<long sha>`. |
 
-> [!WARNING]
-> TODO: the two `ghcr.io/holos-run/*` images in the compose files are named by
-> tag alone. Once the Holos images workflow has published them, pin each as
-> `<tag>@sha256:<digest>`, as the web image is.
+Every image in the compose files is pinned as `<tag>@sha256:<digest>`. The two
+`ghcr.io/holos-run/*` images are the Holos images workflow's build of a fork
+commit, tagged `sha-<commit>`.
 
 ## Deploy
 
