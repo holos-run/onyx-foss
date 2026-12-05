@@ -11,7 +11,8 @@
 # This file is for flyctl, not docker compose: flyctl does not interpolate, so
 # "$VAR" below reaches the container's shell as written.
 services:
-  # nginx on port 80, built from Dockerfile here. OpenSearch will not run as
+  # nginx on port 80, built from Dockerfile here, or the layer workflow's
+  # --image ghcr.io/holos-run/onyx-layer-opensearch-nginx:sha-<commit>. OpenSearch will not run as
   # root, so it cannot bind port 80 itself. machines-api puts the router's
   # traffic and the wakeup probe on the container named `app`.
   app:

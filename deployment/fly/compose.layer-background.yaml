@@ -12,7 +12,8 @@
 # "$VAR" below reaches the container's shell as written.
 services:
   # The only service with `build`: flyctl builds backend/Dockerfile (target
-  # runtime), as for a preview's api, from the commit the layer is for.
+  # runtime), as for a preview's api, from the commit the layer is for. The
+  # layer workflow instead passes --image ghcr.io/holos-run/onyx-backend:sha-<commit>.
   background:
     build: .
     command:
@@ -25,8 +26,9 @@ services:
         : "${REDIS_CA_PEM:?the layer sets REDIS_CA_PEM in the secrets of its members}"
         printf '%s\n' "${REDIS_CA_PEM}" > "${REDIS_SSL_CA_CERTS}"
         # The layer's one-time setup, which its previews skip: the
-        # migrations, then setup_onyx and the file store's bucket. Both are
-        # idempotent, so each start of the background runs them again.
+        # migrations, then setup_onyx, the file store's bucket, the LLM
+        # provider and the docs' web connector. All are idempotent, so each
+        # start of the background runs them again.
         alembic upgrade head
         python -m onyx.holos_layer_setup
         # Onyx's supervisord config, less two programs the layer does not
@@ -36,6 +38,21 @@ services:
         sed -e '/^\[program:discord_bot\]$/a autostart=false' \
             -e '/^\[program:celery_worker_scheduled_tasks\]$/a autostart=false' \
             /etc/supervisor/conf.d/supervisord.conf > /tmp/supervisord.conf
+        # The watch logs "The layer's docs are indexed: <n> documents." to
+        # the container's stdout once the first index is done, and exits 0.
+        # startsecs=0: a quick exit 0 is a success, not a failed start.
+        cat >> /tmp/supervisord.conf <<'EOF'
+
+        [program:holos_layer_watch]
+        command=python -m onyx.holos_layer_watch
+        stdout_logfile=/dev/stdout
+        stdout_logfile_maxbytes=0
+        redirect_stderr=true
+        autorestart=unexpected
+        exitcodes=0
+        startsecs=0
+        stopasgroup=true
+        EOF
         exec /usr/bin/supervisord -c /tmp/supervisord.conf
     environment:
       # Two document-processing threads, not six: the layer indexes the

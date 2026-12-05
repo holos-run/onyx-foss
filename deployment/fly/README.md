@@ -16,11 +16,18 @@ Holos does not build or publish the web image. See [The web image](#the-web-imag
 | `compose.layer-background.yaml`, `fly.layer-background.toml` | The layer's Celery workers and indexing model server, app `<layer>-background` (kind `layer-app`). |
 | `nginx/Dockerfile` | `ghcr.io/holos-run/onyx-nginx`: nginx with Onyx's config from `deployment/data/nginx`, rendered for upstreams on `127.0.0.1`. |
 | `model-server/Dockerfile` | `ghcr.io/holos-run/onyx-model-server`: the model server with CPU torch and the default embedding model in the image. |
-| `../../.github/workflows/holos-images.yml` | Builds both images on a push to a `holos-*` branch, tagged with the branch and `sha-<long sha>`. |
+| `../../.github/workflows/holos-images.yml` | Builds the `ghcr.io/holos-run/*` images on a push to a `holos-*` branch, tagged with the branch and `sha-<long sha>`: `onyx-nginx`, `onyx-model-server`, `onyx-backend` (`backend/Dockerfile`, target `runtime`), `onyx-layer-rustfs-nginx` and `onyx-layer-opensearch-nginx` (the `Dockerfile` of `layer-rustfs/` and `layer-opensearch/`). |
 
 Every image in the compose files is pinned as `<tag>@sha256:<digest>`. The two
-`ghcr.io/holos-run/*` images are the Holos images workflow's build of a fork
-commit, tagged `sha-<commit>`.
+`ghcr.io/holos-run/*` images there are the Holos images workflow's build of a
+fork commit, tagged `sha-<commit>`.
+
+The workflow also builds the images that `fly deploy` builds from these files:
+the backend, and the nginx of the layer's RustFS and OpenSearch. The layer
+workflow runs no docker builds, so it deploys the layer apps with `fly deploy
+--image ghcr.io/holos-run/<image>:sha-<commit>`, which replaces the image of
+the service that has `build`. A person can still `fly deploy` with a local
+build, as below.
 
 ## Deploy
 
@@ -144,8 +151,8 @@ credential too:
 | `<layer>-rustfs` | `rustfs` | 0 | 2 | 1 | 6 | 9 |
 | `<layer>-opensearch` | `app` | 0 | 2 | 1 | 0 | 3 |
 | `<layer>-opensearch` | `opensearch` | 0 | 2 | 1 | 3 | 6 |
-| `<layer>-background` | `background` | 19 | 2 | 1 | 1 | 23 |
-| `<layer>-background` | `indexing` | 19 | 2 | 1 | 1 | 23 |
+| `<layer>-background` | `background` | 22 | 2 | 1 | 1 | 26 |
+| `<layer>-background` | `indexing` | 22 | 2 | 1 | 1 | 26 |
 
 Every container is under 32, so nothing moves to a file. The values that
 differ for each app, and the credentials, are secrets, which the init helper
@@ -229,7 +236,8 @@ any app's does, and no member of another layer passes the JWT check.
 port 80, where Substrate's router sends the app's traffic. OpenSearch will not
 run as root, so it cannot bind port 80 itself. Each nginx is built by `fly
 deploy` from the app's `Dockerfile`, with its `nginx.conf` in the image, since
-no files can be written into a container. It runs as one process, streams
+no files can be written into a container, or deployed with `--image` from the
+Holos images workflow's build of it. It runs as one process, streams
 bodies of any size both ways, and passes the Host on unchanged, which RustFS
 needs to verify a SigV4 signature. Building it also gives the deploy the image
 of its own that `fly deploy` wants.
@@ -286,8 +294,41 @@ LLM starts are still validated. The egress gateway's allow list is the guard.
 The level is one setting in the layer's database, and a level saved on the
 admin page overrides the variable for the whole layer. A preview keeps the
 default, since it fetches nothing from the web, and so its api refuses to make
-a web connector for a public site: the layer workflow adds the holos.run
-connector from the background, or saves the level `validate_llm` first.
+a web connector for a public site: the background's setup adds the holos.run
+connector (see [The layer's setup](#the-layers-setup)).
+
+### The layer's setup
+
+`python -m onyx.holos_layer_setup` runs at each start of the background, before
+supervisord. Nothing else can do these steps: only the background reaches the
+layer's PostgreSQL, and only previews run an api. Each step is idempotent. The
+variables are in `fly.layer-background.toml`'s `[env]`, and the layer workflow
+deploys with the same values. A step is off when its variables are unset.
+
+1. `setup_onyx` for the default schema, and the file store's bucket.
+2. With `HOLOS_LAYER_LLM_PROVIDER` (`anthropic`) and `HOLOS_LAYER_LLM_MODEL`
+   (`claude-haiku-5-5`): one LLM provider named `Anthropic`, as the admin page
+   makes it, with the API key `placeholder`. The egress gateway puts the real
+   key in `x-api-key`; no real key is stored. The model is visible and is the
+   default chat model. A provider that exists keeps its key; only the default
+   is set again. The log says "The layer's LLM provider is set: anthropic
+   claude-haiku-5-5."
+3. With `HOLOS_LAYER_DOCS_URL` (`https://holos.run/docs/`): one web connector
+   named `holos.run docs`, a recursive scrape of the URL, public, with its
+   credential and pair. The layer has no users yet, so they have no owner, as
+   Onyx's own default pair has none. One of that name that exists is left as
+   it is. The beat starts its first index. The log says "The layer's web
+   connector is set: https://holos.run/docs/."
+4. Last, the log says "The persistence layer's setup is done."
+
+supervisord also runs `python -m onyx.holos_layer_watch`, the program
+`holos_layer_watch`, which logs to the container's stdout. It polls the
+database every 15 s. When the pair has a successful index attempt, it logs
+"The layer's docs are indexed: <n> documents." once and exits 0. A failed
+attempt logs "The layer's docs failed to index: <reason>." once, and the watch
+continues, since Onyx tries again. Without `HOLOS_LAYER_DOCS_URL` it logs
+nothing and exits 0. supervisord restarts it only on an unexpected exit. The
+layer workflow matches these lines verbatim.
 
 ### Secrets the layer gives its members
 
@@ -324,11 +365,10 @@ The layer workflow runs these as `previews-worker`, in this order, once the
 layer's record is ready and before any preview: RustFS and OpenSearch first,
 since the background and `setup_onyx` use them. The background runs the layer's
 one-time setup itself, before its workers start: `alembic upgrade head`, then
-`python -m onyx.holos_layer_setup`, which runs `setup_onyx` and creates the file
-store's bucket. Both are idempotent, so each start of the background runs them
-again. Deploy previews once its log says "The persistence layer's setup is
-done." A serving member deployed after
-a preview reaches that preview only at its next deploy.
+`python -m onyx.holos_layer_setup` ([The layer's setup](#the-layers-setup)).
+Both are idempotent, so each start of the background runs them again. Deploy
+previews once its log says "The persistence layer's setup is done." A serving
+member deployed after a preview reaches that preview only at its next deploy.
 
 ```sh
 fly apps create <layer>-rustfs --kind layer-app --root <layer>
@@ -341,6 +381,13 @@ fly apps create <layer>-background --kind layer-app --root <layer>
 (cd backend && fly deploy -a <layer>-background --ha=false \
   --config ../deployment/fly/fly.layer-background.toml)
 ```
+
+The layer workflow deploys the same files with the Holos images workflow's
+build of the layer's commit in place of a local build, and adds `--image` to
+each `fly deploy`: `ghcr.io/holos-run/onyx-layer-rustfs-nginx`,
+`ghcr.io/holos-run/onyx-layer-opensearch-nginx` and
+`ghcr.io/holos-run/onyx-backend`, each tagged `sha-<commit>`. machines-api
+copies each by digest; the backend is about 3.1 GB, under the 4096 MB limit.
 
 One Machine each (`--ha=false`): RustFS and OpenSearch each hold their data on
 their one Machine's mount, and a second background would run beat twice. The
@@ -399,6 +446,9 @@ The variable is a fork patch. It is documented in
 `cli/internal/deploy/deployfiles/embedded/`), which the env drift check reads, and
 here. It is not in the Helm chart or in `documentation/`, so the fork differs
 from upstream in as few files as possible, which keeps rebases simple.
+
+The `HOLOS_LAYER_*` variables of [The layer's setup](#the-layers-setup) are
+documented in the same two `env.template` files, for the same check.
 
 ## Updating after a rebase
 

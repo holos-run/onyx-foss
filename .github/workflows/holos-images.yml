@@ -1,8 +1,14 @@
-# Builds the two images that the holos-run fork's fly deploys copy from
+# Builds the images that the holos-run fork's fly deploys copy from
 # ghcr.io/holos-run (deployment/fly/README.md): nginx with Onyx's config for
-# 127.0.0.1, and the model server with CPU torch and the default embedding
-# model. It does not build the web image: deploys use DanswerAI's published
-# onyxdotapp/onyx-web-server. The api image is built by fly deploy itself.
+# 127.0.0.1, the model server with CPU torch and the default embedding model,
+# the backend (backend/Dockerfile, target runtime), and the nginx of the
+# persistence layer's RustFS and OpenSearch apps. It does not build the web
+# image: deploys use DanswerAI's published onyxdotapp/onyx-web-server.
+#
+# The layer workflow deploys the layer apps with `fly deploy --image` and
+# these images, since it runs no docker builds: the backend for
+# <layer>-background, and the two nginx images for <layer>-rustfs and
+# <layer>-opensearch. A person may still `fly deploy` with a local build.
 #
 # It builds only holos-* branches, which the fork's ruleset protects. A manual
 # run from any other ref is skipped.
@@ -16,9 +22,11 @@ on:
 
 permissions: {}
 
+# Never cancelled: the layer workflow deploys the images of any commit on a
+# holos-* branch by its sha- tag, so every push must finish its build.
 concurrency:
   group: holos-images-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -38,6 +46,18 @@ jobs:
           - image: onyx-model-server
             context: backend
             file: deployment/fly/model-server/Dockerfile
+          # The image fly deploy builds for a preview's api and the layer's
+          # background. Its build_ca_bundle secret is optional and unset here.
+          - image: onyx-backend
+            context: backend
+            file: backend/Dockerfile
+            target: runtime
+          - image: onyx-layer-rustfs-nginx
+            context: deployment/fly/layer-rustfs
+            file: deployment/fly/layer-rustfs/Dockerfile
+          - image: onyx-layer-opensearch-nginx
+            context: deployment/fly/layer-opensearch
+            file: deployment/fly/layer-opensearch/Dockerfile
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,10 +87,16 @@ jobs:
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
+          # Empty for the entries that set none: the Dockerfile's last stage.
+          target: ${{ matrix.target }}
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
+          # Only the backend reads the commit's details; the others ignore
+          # build args they do not declare.
           build-args: |
             ONYX_VERSION=${{ github.ref_name }}
+            ONYX_COMMIT_SHA=${{ github.sha }}
+            ONYX_GIT_REF=${{ github.ref_name }}

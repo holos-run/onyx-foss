@@ -7,6 +7,9 @@
 #   cd backend && fly deploy -a <layer>-background --ha=false \
 #     --config ../deployment/fly/fly.layer-background.toml
 #
+# The layer workflow adds --image ghcr.io/holos-run/onyx-backend:sha-<commit>,
+# the Holos images workflow's build, since it runs no docker builds.
+#
 # Its secrets come from the layer: machines-api adds the keys of the layer's
 # machines-api-set-secrets at boot. Every key in [env] reaches every container
 # and counts toward the 32 env entries a container may have. README.md counts
@@ -63,6 +66,14 @@ primary_region = 'mar'
   # public roots too, and sets SSL_CERT_FILE; Python's requests reads only its
   # own variable.
   REQUESTS_CA_BUNDLE = '/machines-egress-trust/trust-bundle.pem'
+  # The layer's own setup (onyx/holos_layer_setup.py): an LLM provider with
+  # a placeholder key, which the egress gateway replaces, and this model as
+  # the default; and a web connector that scrapes the docs, which
+  # onyx/holos_layer_watch.py watches until the first index is done. Each is
+  # off when unset. The layer workflow deploys with the same values.
+  HOLOS_LAYER_LLM_PROVIDER = 'anthropic'
+  HOLOS_LAYER_LLM_MODEL = 'claude-haiku-5-5'
+  HOLOS_LAYER_DOCS_URL = 'https://holos.run/docs/'
 
 # No [http_service]: the background answers no requests.
 
