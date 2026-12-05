@@ -1,0 +1,52 @@
+# fly.toml for the persistence layer's RustFS, the app <layer>-rustfs of kind
+# layer-app, a member of the layer. The layer workflow deploys it from this
+# directory, before any preview:
+#
+#   fly apps create <layer>-rustfs --kind layer-app --root <layer>
+#   cd deployment/fly/layer-rustfs && fly deploy -a <layer>-rustfs --ha=false
+#
+# Its secrets come from the layer: machines-api adds the keys of the layer's
+# machines-api-set-secrets at boot, S3_AWS_ACCESS_KEY_ID and
+# S3_AWS_SECRET_ACCESS_KEY among them. Every key in [env] reaches every
+# container and counts toward the 32 env entries a container may have.
+
+primary_region = 'mar'
+
+[build]
+  dockerfile = 'Dockerfile'
+  [build.compose]
+    file = 'compose.yaml'
+
+# The objects, on a Substrate DurableDir, which survives a suspend and is
+# deleted with the app. On gVisor it is held in the Machine's memory, so it is
+# capped at 1 GB and the Machine has 2 GB: RustFS itself takes a few hundred MB.
+[mounts]
+  source = 'data'
+  destination = '/data'
+  initial_size = '1gb'
+
+[http_service]
+  internal_port = 80
+  auto_stop_machines = 'suspend'
+  auto_start_machines = true
+  min_machines_running = 0
+
+  # The wakeup probe: RustFS's own health through nginx.
+  [[http_service.checks]]
+    type = 'http'
+    method = 'GET'
+    path = '/health'
+    interval = '15s'
+    timeout = '5s'
+    grace_period = '60s'
+
+[[vm]]
+  cpu_kind = 'shared'
+  cpus = 1
+  memory = '2gb'
+
+[holos]
+  kind = 'layer-app'
+  # The layer this app joins, e.g. onyx-layer-3f9a. The layer workflow passes
+  # --root to fly apps create.
+  # root = 'onyx-layer-3f9a'

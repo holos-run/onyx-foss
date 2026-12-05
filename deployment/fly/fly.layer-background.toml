@@ -1,0 +1,78 @@
+# fly.toml for the persistence layer's background, the app <layer>-background
+# of kind layer-app, a member of the layer. The layer workflow deploys it from
+# backend/, which is the build context, after <layer>-rustfs and
+# <layer>-opensearch and before any preview:
+#
+#   fly apps create <layer>-background --kind layer-app --root <layer>
+#   cd backend && fly deploy -a <layer>-background --ha=false \
+#     --config ../deployment/fly/fly.layer-background.toml
+#
+# Its secrets come from the layer: machines-api adds the keys of the layer's
+# machines-api-set-secrets at boot. Every key in [env] reaches every container
+# and counts toward the 32 env entries a container may have. README.md counts
+# them.
+
+primary_region = 'mar'
+
+[build]
+  dockerfile = '../../backend/Dockerfile'
+  build-target = 'runtime'
+  [build.compose]
+    file = 'compose.layer-background.yaml'
+
+[env]
+  FILE_STORE_BACKEND = 's3'
+  # The layer's RustFS runs with RUSTFS_REGION us-east-1; Onyx signs with its
+  # region, us-east-2 by default, so both are named us-east-1.
+  AWS_REGION_NAME = 'us-east-1'
+  # PostgreSQL by TLS passthrough, which only direct TLS reaches. The command
+  # writes POSTGRES_CA_PEM to POSTGRES_SSLROOTCERT before supervisord starts.
+  PGSSLNEGOTIATION = 'direct'
+  POSTGRES_SSLMODE = 'verify-full'
+  POSTGRES_SSLROOTCERT = '/tmp/postgres-ca.crt'
+  # Valkey by TLS passthrough, verified against the layer's CA. The command
+  # writes REDIS_CA_PEM to REDIS_SSL_CA_CERTS.
+  REDIS_SSL = 'true'
+  REDIS_SSL_CERT_REQS = 'required'
+  REDIS_SSL_CA_CERTS = '/tmp/valkey-ca.crt'
+  REDIS_SSL_CHECK_HOSTNAME = 'true'
+  # OpenSearch is the layer's app <layer>-opensearch, reached at its set name
+  # (OPENSEARCH_HOST, from the layer) on the app plane's port, over HTTP.
+  OPENSEARCH_USE_SSL = 'false'
+  OPENSEARCH_REST_API_PORT = '8082'
+  # The indexing container serves both: the background embeds documents, and
+  # a few of its tasks embed a query. INDEXING_ONLY changes only its log prefix.
+  MODEL_SERVER_HOST = '127.0.0.1'
+  INDEXING_MODEL_SERVER_HOST = '127.0.0.1'
+  # Onyx's SSRF guard, at its default, refuses a web connector's fetch of any
+  # host that resolves to a private address, and inside an actor every public
+  # name resolves to one (milestone-a-standalone-onyx-preview-from-fly). This
+  # seeds the SSRF Protection level allow_private_network, at which
+  # admin-configured connectors may fetch and LLM-initiated fetches are still
+  # validated. The egress gateway's allow list (the kind's egress, holos.run)
+  # is the guard. A level saved in the admin page overrides it, for the layer.
+  MCP_SERVER_ALLOW_PRIVATE_NETWORK = 'true'
+  # No downloads at runtime: the tokenizers, tiktoken, the embedding model and
+  # litellm's cost map are in the images.
+  HF_HUB_OFFLINE = '1'
+  LITELLM_LOCAL_MODEL_COST_MAP = 'True'
+  DISABLE_TELEMETRY = 'true'
+  # Skips the LLM config, price table and release-note fetches from GitHub.
+  ONYX_AIRGAPPED = 'true'
+  # machines-api mounts the egress gateway's trust bundle, which holds the
+  # public roots too, and sets SSL_CERT_FILE; Python's requests reads only its
+  # own variable.
+  REQUESTS_CA_BUNDLE = '/machines-egress-trust/trust-bundle.pem'
+
+# No [http_service]: the background answers no requests.
+
+[[vm]]
+  cpu_kind = 'shared'
+  cpus = 3
+  memory = '6gb'
+
+[holos]
+  kind = 'layer-app'
+  # The layer this app joins, e.g. onyx-layer-3f9a. The layer workflow passes
+  # --root to fly apps create.
+  # root = 'onyx-layer-3f9a'

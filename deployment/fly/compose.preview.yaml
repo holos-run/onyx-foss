@@ -27,9 +27,9 @@ services:
       - -c
       - |
         set -eu
-        : "${POSTGRES_CA_PEM:?set the PostgreSQL CA with fly secrets set POSTGRES_CA_PEM=...}"
+        : "${POSTGRES_CA_PEM:?the layer sets POSTGRES_CA_PEM in the secrets of its members}"
         printf '%s\n' "${POSTGRES_CA_PEM}" > "${POSTGRES_SSLROOTCERT}"
-        : "${REDIS_CA_PEM:?set the Valkey CA with fly secrets set REDIS_CA_PEM=...}"
+        : "${REDIS_CA_PEM:?the layer sets REDIS_CA_PEM in the secrets of its members}"
         printf '%s\n' "${REDIS_CA_PEM}" > "${REDIS_SSL_CA_CERTS}"
         exec uvicorn onyx.main:app --host 127.0.0.1 --port 8080
 
@@ -40,9 +40,9 @@ services:
       - -c
       - |
         set -eu
-        : "${POSTGRES_CA_PEM:?set the PostgreSQL CA with fly secrets set POSTGRES_CA_PEM=...}"
+        : "${POSTGRES_CA_PEM:?the layer sets POSTGRES_CA_PEM in the secrets of its members}"
         printf '%s\n' "${POSTGRES_CA_PEM}" > "${POSTGRES_SSLROOTCERT}"
-        : "${REDIS_CA_PEM:?set the Valkey CA with fly secrets set REDIS_CA_PEM=...}"
+        : "${REDIS_CA_PEM:?the layer sets REDIS_CA_PEM in the secrets of its members}"
         printf '%s\n' "${REDIS_CA_PEM}" > "${REDIS_SSL_CA_CERTS}"
         exec python -m onyx.mcp_server_main
     environment:

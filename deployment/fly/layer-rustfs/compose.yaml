@@ -1,0 +1,40 @@
+# The persistence layer's RustFS, the app <layer>-rustfs of kind layer-app: the
+# S3 store every preview of the layer, and its background, keep Onyx's files
+# in. Read with fly.toml here; see ../README.md, The layer apps.
+#
+# A member of the layer reaches it at its set name,
+# http://set-<layer>-rustfs.machines-api.svc.cluster.local:8082, which the
+# layer writes into every member's secrets as S3_ENDPOINT_URL; machines-api
+# checks the member's actor JWT there and forwards to port 80 here.
+#
+# This file is for flyctl, not docker compose: flyctl does not interpolate, so
+# "$VAR" below reaches the container's shell as written.
+services:
+  # nginx on port 80, built from Dockerfile here, with Host passed through
+  # unchanged so the SigV4 signature verifies. machines-api puts the router's
+  # traffic and the wakeup probe on the container named `app`.
+  app:
+    build: .
+
+  # RustFS on 127.0.0.1:9000, its data on the DurableDir at /data
+  # ([mounts] in fly.toml). The layer's S3 key is its root user. The shell
+  # replaces the image's entrypoint, sets RustFS's own names for the key and
+  # hands over to that entrypoint, which checks them.
+  rustfs:
+    image: docker.io/rustfs/rustfs:1.0.4@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        : "${S3_AWS_ACCESS_KEY_ID:?the layer sets S3_AWS_ACCESS_KEY_ID in the secrets of its members}"
+        : "${S3_AWS_SECRET_ACCESS_KEY:?the layer sets S3_AWS_SECRET_ACCESS_KEY in the secrets of its members}"
+        export RUSTFS_ACCESS_KEY="$S3_AWS_ACCESS_KEY_ID"
+        export RUSTFS_SECRET_KEY="$S3_AWS_SECRET_ACCESS_KEY"
+        exec /entrypoint.sh rustfs
+    environment:
+      RUSTFS_ADDRESS: "127.0.0.1:9000"
+      RUSTFS_VOLUMES: "/data"
+      RUSTFS_REGION: "us-east-1"
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_CHECK_UPDATE: "false"
+      RUSTFS_OBS_LOG_DIRECTORY: ""

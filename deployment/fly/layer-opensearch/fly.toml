@@ -1,0 +1,53 @@
+# fly.toml for the persistence layer's OpenSearch, the app <layer>-opensearch
+# of kind layer-app, a member of the layer. The layer workflow deploys it from
+# this directory, after <layer>-rustfs and before any preview:
+#
+#   fly apps create <layer>-opensearch --kind layer-app --root <layer>
+#   cd deployment/fly/layer-opensearch && fly deploy -a <layer>-opensearch --ha=false
+#
+# Its secrets come from the layer: machines-api adds the keys of the layer's
+# machines-api-set-secrets at boot, OPENSEARCH_ADMIN_PASSWORD among them. Every
+# key in [env] reaches every container and counts toward the 32 env entries a
+# container may have.
+
+primary_region = 'mar'
+
+[build]
+  dockerfile = 'Dockerfile'
+  [build.compose]
+    file = 'compose.yaml'
+
+# The index, on a Substrate DurableDir. On gVisor it is held in the Machine's
+# memory: 5 GB holds the 2 GB heap, about 1 GB of the JVM's own, and this
+# 1 GB of data, with room for nginx.
+[mounts]
+  source = 'data'
+  destination = '/usr/share/opensearch/data'
+  initial_size = '1gb'
+
+[http_service]
+  internal_port = 80
+  auto_stop_machines = 'suspend'
+  auto_start_machines = true
+  min_machines_running = 0
+
+  # The wakeup probe: 200 once OpenSearch answers (nginx.conf). A first boot
+  # installs the security plugin's demo configuration and takes a minute or two.
+  [[http_service.checks]]
+    type = 'http'
+    method = 'GET'
+    path = '/_holos/ready'
+    interval = '15s'
+    timeout = '5s'
+    grace_period = '300s'
+
+[[vm]]
+  cpu_kind = 'shared'
+  cpus = 2
+  memory = '5gb'
+
+[holos]
+  kind = 'layer-app'
+  # The layer this app joins, e.g. onyx-layer-3f9a. The layer workflow passes
+  # --root to fly apps create.
+  # root = 'onyx-layer-3f9a'

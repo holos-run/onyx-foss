@@ -5,8 +5,9 @@
 #
 # Every key in [env] reaches every container and counts toward the 32 env
 # entries a container may have. README.md counts them. The layer's hosts and
-# credentials are fly secrets, which the init helper adds at boot outside that
-# count.
+# credentials come from the layer: machines-api adds the keys of the layer's
+# machines-api-set-secrets to the app's own secrets at boot, outside that
+# count, so nobody sets them with fly secrets.
 
 primary_region = 'mar'
 
@@ -21,6 +22,9 @@ primary_region = 'mar'
   # The layer ran setup_onyx and the migrations once for every preview.
   SKIP_SETUP_ONYX_ON_STARTUP = 'true'
   FILE_STORE_BACKEND = 's3'
+  # The layer's RustFS runs with RUSTFS_REGION us-east-1; Onyx signs with its
+  # region, us-east-2 by default, so both are named us-east-1.
+  AWS_REGION_NAME = 'us-east-1'
   # PostgreSQL by TLS passthrough, which only direct TLS reaches. The api and
   # mcp commands write POSTGRES_CA_PEM to POSTGRES_SSLROOTCERT before they start.
   PGSSLNEGOTIATION = 'direct'
@@ -32,9 +36,12 @@ primary_region = 'mar'
   REDIS_SSL_CERT_REQS = 'required'
   REDIS_SSL_CA_CERTS = '/tmp/valkey-ca.crt'
   REDIS_SSL_CHECK_HOSTNAME = 'true'
-  # OpenSearch is the layer's app, reached through the router over HTTP.
+  # OpenSearch is the layer's app <layer>-opensearch, reached at its set name
+  # (OPENSEARCH_HOST, from the layer) on machines-api's app plane, port 8082,
+  # over HTTP; the egress gateway adds the preview's actor JWT. RustFS is
+  # reached the same way, at S3_ENDPOINT_URL.
   OPENSEARCH_USE_SSL = 'false'
-  OPENSEARCH_REST_API_PORT = '80'
+  OPENSEARCH_REST_API_PORT = '8082'
   # The model container listens here, and the api calls it here.
   MODEL_SERVER_HOST = '127.0.0.1'
   # No downloads at runtime: the tokenizers, tiktoken, the embedding model and

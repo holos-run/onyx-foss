@@ -11,6 +11,9 @@ Holos does not build or publish the web image. See [The web image](#the-web-imag
 | --- | --- |
 | `compose.standalone.yaml`, `fly.standalone.toml` | A preview that holds its own data (kind `onyx-standalone`). Onyx Lite on the preview's own PostgreSQL. |
 | `compose.preview.yaml`, `fly.preview.toml` | A preview that joins a persistence layer (kind `onyx-preview`). |
+| `layer-rustfs/` | The layer's RustFS, app `<layer>-rustfs` (kind `layer-app`): `compose.yaml`, `fly.toml`, and the `Dockerfile` and `nginx.conf` of its nginx. See [The layer apps](#the-layer-apps). |
+| `layer-opensearch/` | The layer's OpenSearch, app `<layer>-opensearch` (kind `layer-app`), laid out the same way. |
+| `compose.layer-background.yaml`, `fly.layer-background.toml` | The layer's Celery workers and indexing model server, app `<layer>-background` (kind `layer-app`). |
 | `nginx/Dockerfile` | `ghcr.io/holos-run/onyx-nginx`: nginx with Onyx's config from `deployment/data/nginx`, rendered for upstreams on `127.0.0.1`. |
 | `model-server/Dockerfile` | `ghcr.io/holos-run/onyx-model-server`: the model server with CPU torch and the default embedding model in the image. |
 | `../../.github/workflows/holos-images.yml` | Builds both images on a push to a `holos-*` branch, tagged with the branch and `sha-<long sha>`. |
@@ -36,12 +39,17 @@ The onyx-standalone kind makes the app's database and writes its fly secrets:
 (`--ha=false`), since two would run `alembic upgrade head` on one database at
 once.
 
-`backend/compose.standalone.yaml` and `backend/compose.preview.yaml` are
-symlinks to the files here. flyctl flattens the config it reads, and then
+`backend/compose.standalone.yaml`, `backend/compose.preview.yaml` and
+`backend/compose.layer-background.yaml` are symlinks to the files here. flyctl flattens the config it reads, and then
 looks for the compose file in the current directory, `backend/`.
 
 For a preview, create the app with `--kind onyx-preview --root <layer>` and
-deploy with `fly.preview.toml`.
+deploy with `fly.preview.toml`. The layer must be built first: its three apps
+deployed, `alembic upgrade head` and `setup_onyx` run once. The layer gives the
+preview its hosts and credentials; nobody sets them with `fly secrets set`. A
+preview is one Machine of 3 CPUs and 8 GB, not the plan's 4 CPUs: the kind's
+cap, since a Machine runs on one of marina's general workers, which have 3950m
+each.
 
 ## The containers
 
@@ -62,8 +70,10 @@ answers embedding requests, without authentication.
 
 ### gutenberg-mcp
 
-The onyx-standalone kind's plan lists gutenberg-mcp, an MCP server that Onyx's
-agents call. It is not in either compose, because there is no image of it in a
+The plans of both Onyx kinds list gutenberg-mcp, an MCP server that Onyx's
+agents call. It is deferred for onyx-standalone and onyx-preview alike: it is
+not in either compose, and neither kind allows its egress to `gutendex.com` and
+`www.gutenberg.org`, because there is no image of it in a
 registry machines-api copies from (`ghcr.io/holos-run/*`,
 `docker.io/onyxdotapp/*`). To add it:
 
@@ -86,9 +96,12 @@ flyctl and machines-api set these limits. The files keep them.
   runs the same image with `image: "."`, which flyctl replaces with the built
   image.
 - **Images.** A container image is the built one, or one that machines-api
-  copies from `ghcr.io/holos-run/*` or `docker.io/onyxdotapp/*`. The copy is
-  by digest, at most 4096 MB. The stock CUDA model server is about 4.4 GB, so
-  the fork builds a CPU one.
+  copies from a registry the app's kind lists: `ghcr.io/holos-run/*` and
+  `docker.io/onyxdotapp/*` for a preview, and also `docker.io/rustfs/*` and
+  `docker.io/opensearchproject/*` for a layer app. The copy is by digest, at
+  most 4096 MB. The stock CUDA model server is about 4.4 GB, so the fork builds
+  a CPU one. The layer apps' nginx is built, so its base image is pulled by
+  the build, not copied.
 - **No files.** flyctl drops directory mounts, and machines-api refuses
   files. The nginx config is in its image. The PostgreSQL CA comes as the fly
   secret `POSTGRES_CA_PEM`, and the `api` and `mcp` commands write it to
@@ -115,15 +128,28 @@ kinds list the Anthropic credential.
 
 | Container | `[env]` (standalone / preview) | flyctl | machines-api | Its own | Total, standalone | Total, preview |
 | --- | --- | --- | --- | --- | --- | --- |
-| `app` | 14 / 18 | 2 | 1 | 0 | 17 | 21 |
-| `api` | 14 / 18 | 2 | 1 | 0 | 17 | 21 |
-| `mcp` | 14 / 18 | 2 | 1 | 3 | 20 | 24 |
-| `web` | 14 / 18 | 2 | 1 | 2 | 19 | 23 |
-| `model` | - / 18 | 2 | 1 | 0 | - | 21 |
+| `app` | 14 / 19 | 2 | 1 | 0 | 17 | 22 |
+| `api` | 14 / 19 | 2 | 1 | 0 | 17 | 22 |
+| `mcp` | 14 / 19 | 2 | 1 | 3 | 20 | 25 |
+| `web` | 14 / 19 | 2 | 1 | 2 | 19 | 24 |
+| `model` | - / 19 | 2 | 1 | 0 | - | 22 |
 
-`[env]` holds 14 entries in `fly.standalone.toml` and 18 in
-`fly.preview.toml`. Every container is under 32, so nothing moves to a file.
-The values that differ for each app, and the credentials, are fly secrets:
+`[env]` holds 14 entries in `fly.standalone.toml` and 19 in
+`fly.preview.toml`. The layer apps' kind, `layer-app`, lists the Anthropic
+credential too:
+
+| App | Container | `[env]` | flyctl | machines-api | Its own | Total |
+| --- | --- | --- | --- | --- | --- | --- |
+| `<layer>-rustfs` | `app` | 0 | 2 | 1 | 0 | 3 |
+| `<layer>-rustfs` | `rustfs` | 0 | 2 | 1 | 6 | 9 |
+| `<layer>-opensearch` | `app` | 0 | 2 | 1 | 0 | 3 |
+| `<layer>-opensearch` | `opensearch` | 0 | 2 | 1 | 3 | 6 |
+| `<layer>-background` | `background` | 19 | 2 | 1 | 1 | 23 |
+| `<layer>-background` | `indexing` | 19 | 2 | 1 | 1 | 23 |
+
+Every container is under 32, so nothing moves to a file. The values that
+differ for each app, and the credentials, are secrets, which the init helper
+sets at boot outside that count:
 
 | Secret | standalone | preview | What it is |
 | --- | --- | --- | --- |
@@ -131,11 +157,17 @@ The values that differ for each app, and the credentials, are fly secrets:
 | `POSTGRES_CA_PEM` | yes | yes | The CNPG cluster's CA certificate, PEM. |
 | `USER_AUTH_SECRET` | yes | yes | Signs Onyx's tokens; the api refuses to start without it. Shared by every preview of a layer. |
 | `ENCRYPTION_KEY_SECRET` | optional | optional | Protects nothing today: the MIT edition ignores it. `onyx/utils/encryption.py` stores connector and provider secrets as plain text and logs a warning when a key is set. It takes effect only if the Enterprise backend comes back; then every preview of a layer must share it. |
-| `WEB_DOMAIN` | yes | yes | `https://<app>.<apps domain>`. |
-| `REDIS_HOST`, `REDIS_PASSWORD` | no | yes | The layer's Valkey Service. The host must match the server certificate (`REDIS_SSL_CHECK_HOSTNAME=true`). |
+| `WEB_DOMAIN` | yes | yes | `https://<app>.<apps domain>`. The preview's own kind writes it. |
+| `REDIS_HOST`, `REDIS_PASSWORD` | no | yes | The layer's Valkey Service, `valkey.<layer>.svc.cluster.local`. The host must match the server certificate (`REDIS_SSL_CHECK_HOSTNAME=true`). |
 | `REDIS_CA_PEM` | no | yes | The CA of the layer's Valkey certificate, PEM. |
-| `OPENSEARCH_HOST`, `OPENSEARCH_ADMIN_PASSWORD` | no | yes | The layer's OpenSearch app on the router. |
-| `S3_ENDPOINT_URL`, `S3_AWS_ACCESS_KEY_ID`, `S3_AWS_SECRET_ACCESS_KEY` | no | yes | The layer's RustFS app, `http://<layer>-rustfs.<apps domain>`. |
+| `OPENSEARCH_HOST`, `OPENSEARCH_ADMIN_USERNAME`, `OPENSEARCH_ADMIN_PASSWORD` | no | yes | The layer's OpenSearch app at its set name, `set-<layer>-opensearch.machines-api.svc.cluster.local`, port 8082 (`OPENSEARCH_REST_API_PORT`), and its admin user. |
+| `S3_ENDPOINT_URL`, `S3_AWS_ACCESS_KEY_ID`, `S3_AWS_SECRET_ACCESS_KEY` | no | yes | The layer's RustFS app at its set name, `http://set-<layer>-rustfs.machines-api.svc.cluster.local:8082`, and its key. |
+
+In a standalone preview the kind writes its secrets into the app's own
+Secret. In a preview, every one of them but `WEB_DOMAIN` comes from the layer:
+machines-api adds the keys of the layer's `machines-api-set-secrets` to the
+app's own at boot, the layer's winning over one of the same name, and `fly
+secrets list` shows only the app's own.
 
 **Every fly secret reaches every container**, including nginx and the web
 image, which DanswerAI builds. machines-api gives each container all of the
@@ -155,13 +187,160 @@ password, the encryption key and the rest, or do not deploy it.
   `REDIS_SSL_CHECK_HOSTNAME=true`. Onyx's redis pool passes all three to
   redis-py. Only `api` and `mcp` use Valkey; the model server does not, and the
   Celery workers run in the layer.
-- **OpenSearch** through the router over HTTP: `OPENSEARCH_USE_SSL=false`,
-  port 80.
-- **RustFS** through the router over HTTP: `FILE_STORE_BACKEND=s3`.
+- **OpenSearch** at the layer app's set name over HTTP:
+  `OPENSEARCH_USE_SSL=false`, port 8082, machines-api's app plane. The egress
+  gateway adds the preview's actor JWT in `X-Holos-Actor`, which machines-api
+  checks against the set and takes off; Onyx's own basic auth passes through.
+- **RustFS** the same way, at `S3_ENDPOINT_URL`: `FILE_STORE_BACKEND=s3`. Onyx
+  uses path-style addressing for an endpoint URL, and its SigV4 signature
+  covers the Host with the port, which the layer's nginx passes on unchanged.
+  The preview and the background set `AWS_REGION_NAME=us-east-1`, the region
+  the layer's RustFS runs with (`RUSTFS_REGION`), so Onyx signs for the
+  region RustFS serves and creates its bucket with no `LocationConstraint`.
 - **Anthropic.** Set a placeholder key in Onyx's Anthropic provider. The egress
   gateway puts the real key in `x-api-key`. machines-api sets `SSL_CERT_FILE`
   to the gateway's trust bundle; `REQUESTS_CA_BUNDLE` points Python's
   `requests` at the same file.
+
+## The layer apps
+
+A persistence layer (kind `persistence-layer`, made by the layer workflow) holds
+one schema version's data: CloudNativePG and Valkey as pods in its namespace,
+and three apps of kind `layer-app`, each a member of the layer, made by the
+workflow as `previews-worker`. Previews join the same layer.
+
+| App | Files | Containers | Machine |
+| --- | --- | --- | --- |
+| `<layer>-rustfs` | `layer-rustfs/` | `app` (nginx, built) on `:80`, `rustfs` on `127.0.0.1:9000` | 1 CPU, 2 GB, `/data` mount of 1 GB |
+| `<layer>-opensearch` | `layer-opensearch/` | `app` (nginx, built) on `:80`, `opensearch` on `127.0.0.1:9200` | 2 CPUs, 5 GB, data mount of 1 GB |
+| `<layer>-background` | `compose.layer-background.yaml`, `fly.layer-background.toml` | `background` (built, supervisord with Celery and beat), `indexing` (model server) on `127.0.0.1:9000` | 3 CPUs, 6 GB, no mount |
+
+**Reaching them.** A member of the layer reaches `<layer>-rustfs` and
+`<layer>-opensearch` at their set names,
+`set-<layer>-rustfs.machines-api.svc.cluster.local` and
+`set-<layer>-opensearch.machines-api.svc.cluster.local`, port 8082, over HTTP.
+The kind `layer-app` serves its root's other members, so machines-api answers
+those names, checks the member's actor JWT that the egress gateway adds, and
+forwards to port 80 of the app. Nothing outside the layer reaches them: a
+person's request to the app's own name goes through the platform's sign-in as
+any app's does, and no member of another layer passes the JWT check.
+
+**nginx.** RustFS and OpenSearch each have an nginx container named `app` on
+port 80, where Substrate's router sends the app's traffic. OpenSearch will not
+run as root, so it cannot bind port 80 itself. Each nginx is built by `fly
+deploy` from the app's `Dockerfile`, with its `nginx.conf` in the image, since
+no files can be written into a container. It runs as one process, streams
+bodies of any size both ways, and passes the Host on unchanged, which RustFS
+needs to verify a SigV4 signature. Building it also gives the deploy the image
+of its own that `fly deploy` wants.
+
+**RustFS.** The layer's S3 key is its root user: the command sets
+`RUSTFS_ACCESS_KEY` and `RUSTFS_SECRET_KEY` from `S3_AWS_ACCESS_KEY_ID` and
+`S3_AWS_SECRET_ACCESS_KEY` and hands over to the image's entrypoint. The
+console is off. Onyx makes its bucket, `onyx-file-store-bucket`, the first time
+`setup_onyx` runs, so the layer workflow's `setup_onyx` makes it. The wakeup
+probe is RustFS's own `/health`.
+
+**OpenSearch.** One node (`discovery.type=single-node`, so the bootstrap checks
+do not apply), bound to `127.0.0.1`, a heap of 2 GB, no memory lock and no mmap
+(`node.store.allow_mmap=false`, since `vm.max_map_count` cannot be raised in a
+Machine). The security plugin stays on with basic auth and one user, `admin`.
+The demo configuration is not installed (`DISABLE_INSTALL_DEMO_CONFIG=true`),
+since it adds users whose passwords are public, such as `readall`,
+`kibanaserver` and `anomalyadmin`. Before each start the command writes
+`internal_users.yml` with `admin` alone, hashed from `OPENSEARCH_ADMIN_PASSWORD`
+by the plugin's own `hash.sh` through the environment, which the plugin loads
+into its security index at the first start
+(`plugins.security.allow_default_init_securityindex`); the index is on the
+data mount after that. It also makes the transport layer's key and
+certificate with the JDK's `keytool`, self-signed, for that boot: one node talks
+to no other, on loopback. Checked locally against the image: `readall`,
+`kibanaserver`, `anomalyadmin` and `admin:admin` get 401, `admin` with the
+layer's password gets a green `_cluster/health`, and the security API lists
+`admin` alone. TLS on HTTP is off (`plugins.security.ssl.http.enabled=false`),
+since only nginx on loopback reaches it. The performance
+analyzer, a second JVM, does not run. The wakeup probe, `/_holos/ready`, is
+answered 200 by nginx once OpenSearch answers a request without credentials
+with 401, so it waits for the security plugin; a first boot takes about a
+minute.
+
+**Background.** The Celery workers and beat run under Onyx's supervisord, as
+upstream's `background` service runs them, less the Discord bot and Craft's
+scheduled-task worker, and with two document-processing threads, to keep
+within 6 GB (upstream's compose gives the background 10 GB). The `indexing`
+container is the model server with `INDEXING_ONLY=True`, and serves both the
+indexing and the inference model host. The background answers no requests, so
+its toml has no `[http_service]` and no container is named `app`; nothing
+wakes it, and the platform keeps it running while the layer has members
+(a-layers-background-wakes-with-its-members). Its egress is
+`api.anthropic.com`, with the key injected, and `holos.run`, the kind's
+egress, by TLS passthrough, so the site's own certificate is verified against
+the public roots in the trust bundle.
+
+**Onyx's SSRF guard in the background.** Inside an actor every public name
+resolves to a private address, so at Onyx's default SSRF Protection level
+(`validate_all`) the web connector refuses every fetch. The background sets
+`MCP_SERVER_ALLOW_PRIVATE_NETWORK=true`, which seeds the level
+`allow_private_network`: admin-configured connectors may fetch, and fetches an
+LLM starts are still validated. The egress gateway's allow list is the guard.
+The level is one setting in the layer's database, and a level saved on the
+admin page overrides the variable for the whole layer. A preview keeps the
+default, since it fetches nothing from the web, and so its api refuses to make
+a web connector for a public site: the layer workflow adds the holos.run
+connector from the background, or saves the level `validate_llm` first.
+
+### Secrets the layer gives its members
+
+The layer writes these into its `machines-api-set-secrets`, and machines-api
+adds them to every member's secrets at boot. Nobody sets them with `fly
+secrets set`.
+
+| Secret | rustfs | opensearch | background | preview |
+| --- | --- | --- | --- | --- |
+| `POSTGRES_HOST`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_CA_PEM` | - | - | yes | yes |
+| `REDIS_HOST`, `REDIS_PASSWORD`, `REDIS_CA_PEM` | - | - | yes | yes |
+| `S3_ENDPOINT_URL` | - | - | yes | yes |
+| `S3_AWS_ACCESS_KEY_ID`, `S3_AWS_SECRET_ACCESS_KEY` | yes, its root user | - | yes | yes |
+| `OPENSEARCH_HOST`, `OPENSEARCH_ADMIN_USERNAME` | - | - | yes | yes |
+| `OPENSEARCH_ADMIN_PASSWORD` | - | yes, its admin password | yes | yes |
+| `USER_AUTH_SECRET` | - | - | yes | yes |
+
+Every member gets all of them, as every container of a Machine gets all of its
+app's secrets.
+
+**A known limit: every member holds the layer's owner-level credentials.** A
+preview gets the database's owner, Valkey's one password, RustFS's root keys and
+OpenSearch's `admin`, the same as the layer's own apps, so a preview's code can
+read and change all of the layer's data, other previews' uploads and chats
+among it, and the indexes. For this demo that is accepted: the previews of a
+layer share its data by design, and the code a preview runs is the customer's
+own engineers' branches. Scoping a preview to credentials of its own is
+planned work, not done here. The OpenSearch admin password must pass OpenSearch's strength
+check; 32 random letters and digits do.
+
+### Deploy the layer apps
+
+The layer workflow runs these as `previews-worker`, in this order, once the
+layer's record is ready and before any preview: RustFS and OpenSearch first,
+since the background and `setup_onyx` use them. A serving member deployed after
+a preview reaches that preview only at its next deploy.
+
+```sh
+fly apps create <layer>-rustfs --kind layer-app --root <layer>
+(cd deployment/fly/layer-rustfs && fly deploy -a <layer>-rustfs --ha=false)
+
+fly apps create <layer>-opensearch --kind layer-app --root <layer>
+(cd deployment/fly/layer-opensearch && fly deploy -a <layer>-opensearch --ha=false)
+
+fly apps create <layer>-background --kind layer-app --root <layer>
+(cd backend && fly deploy -a <layer>-background --ha=false \
+  --config ../deployment/fly/fly.layer-background.toml)
+```
+
+One Machine each (`--ha=false`): RustFS and OpenSearch each hold their data on
+their one Machine's mount, and a second background would run beat twice. The
+OpenSearch image is about 2.9 GB, so its first copy can outlast the deploy's
+60 s wait: deploy again when machines-api says it is still copying.
 
 ## No downloads at runtime
 

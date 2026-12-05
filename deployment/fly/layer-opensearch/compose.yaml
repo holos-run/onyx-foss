@@ -1,0 +1,82 @@
+# The persistence layer's OpenSearch, the app <layer>-opensearch of kind
+# layer-app: the index every preview of the layer searches, and the layer's
+# background writes. Read with fly.toml here; see ../README.md, The layer apps.
+#
+# A member reaches it at its set name,
+# set-<layer>-opensearch.machines-api.svc.cluster.local, port 8082, over HTTP,
+# which the layer writes into every member's secrets as OPENSEARCH_HOST;
+# machines-api checks the member's actor JWT there and forwards to port 80
+# here. Onyx's basic auth passes through unchanged.
+#
+# This file is for flyctl, not docker compose: flyctl does not interpolate, so
+# "$VAR" below reaches the container's shell as written.
+services:
+  # nginx on port 80, built from Dockerfile here. OpenSearch will not run as
+  # root, so it cannot bind port 80 itself. machines-api puts the router's
+  # traffic and the wakeup probe on the container named `app`.
+  app:
+    build: .
+
+  # OpenSearch on 127.0.0.1:9200, one node, as the image's own user (uid
+  # 1000). The security plugin keeps basic auth with one user, admin, whose
+  # password is the layer's, and HTTP TLS off, since only nginx on loopback
+  # reaches it. The demo configuration is not installed
+  # (DISABLE_INSTALL_DEMO_CONFIG): it adds users with known passwords, such as
+  # readall and kibanaserver. In its place the command writes, before each
+  # start:
+  #
+  #   - internal_users.yml with admin alone, its bcrypt hash made from
+  #     OPENSEARCH_ADMIN_PASSWORD by the plugin's own hash tool, read through
+  #     the environment, never an argument. The plugin loads it into its
+  #     security index at the first start (allow_default_init_securityindex);
+  #     the index is on the data mount after that;
+  #   - the transport layer's key and certificate, self-signed, made with the
+  #     JDK's keytool for this boot: one node talks to no other, and the
+  #     transport port is on loopback.
+  #
+  # No memory lock (the container cannot lock memory) and no mmap, which needs
+  # vm.max_map_count; the performance analyzer, a second JVM, does not run.
+  opensearch:
+    image: docker.io/opensearchproject/opensearch:3.10.1@sha256:02358b2be62b268a404a54581184d027ac0dfa8f875be15fe4c4fa3f8884f464
+    command:
+      - /bin/bash
+      - -c
+      - |
+        set -euo pipefail
+        : "${OPENSEARCH_ADMIN_PASSWORD:?the layer sets OPENSEARCH_ADMIN_PASSWORD in the secrets of its members}"
+        C=/usr/share/opensearch/config
+        S="$C/opensearch-security"
+        umask 077
+        hash=$(/usr/share/opensearch/plugins/opensearch-security/tools/hash.sh -env OPENSEARCH_ADMIN_PASSWORD 2>/dev/null | tail -n 1)
+        case "$hash" in '$2'*) ;; *) echo "hash.sh made no bcrypt hash" >&2; exit 1 ;; esac
+        printf '%s\n' '_meta:' '  type: "internalusers"' '  config_version: 2' 'admin:' "  hash: \"$hash\"" '  reserved: true' '  backend_roles:' '  - "admin"' '  description: "The persistence layer admin"' > "$S/internal_users.yml"
+        pass=$(head -c 24 /dev/urandom | base64 | tr -d '/+=')
+        rm -f "$C/transport.p12" "$C/transport-trust.p12" "$C/transport.crt"
+        keytool -genkeypair -alias node -keyalg EC -groupname secp256r1 -dname "CN=opensearch-node" \
+          -ext "san=dns:localhost,ip:127.0.0.1" -validity 3650 -storetype PKCS12 \
+          -keystore "$C/transport.p12" -storepass "$pass" -keypass "$pass" -noprompt 2>/dev/null
+        keytool -exportcert -alias node -keystore "$C/transport.p12" -storepass "$pass" -file "$C/transport.crt" 2>/dev/null
+        keytool -importcert -alias node -file "$C/transport.crt" -storetype PKCS12 \
+          -keystore "$C/transport-trust.p12" -storepass "$pass" -noprompt 2>/dev/null
+        unset OPENSEARCH_ADMIN_PASSWORD OPENSEARCH_INITIAL_ADMIN_PASSWORD
+        exec ./opensearch-docker-entrypoint.sh opensearch \
+          -Ediscovery.type=single-node \
+          -Enetwork.host=127.0.0.1 \
+          -Ehttp.port=9200 \
+          -Ebootstrap.memory_lock=false \
+          -Enode.store.allow_mmap=false \
+          -Eplugins.security.ssl.http.enabled=false \
+          -Eplugins.security.ssl.transport.keystore_type=PKCS12 \
+          -Eplugins.security.ssl.transport.keystore_filepath=transport.p12 \
+          -Eplugins.security.ssl.transport.keystore_password="$pass" \
+          -Eplugins.security.ssl.transport.truststore_type=PKCS12 \
+          -Eplugins.security.ssl.transport.truststore_filepath=transport-trust.p12 \
+          -Eplugins.security.ssl.transport.truststore_password="$pass" \
+          -Eplugins.security.ssl.transport.enforce_hostname_verification=false \
+          -Eplugins.security.nodes_dn=CN=opensearch-node \
+          -Eplugins.security.allow_default_init_securityindex=true \
+          -Eplugins.security.restapi.roles_enabled=all_access
+    environment:
+      OPENSEARCH_JAVA_OPTS: "-Xms2g -Xmx2g"
+      DISABLE_PERFORMANCE_ANALYZER_AGENT_CLI: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
