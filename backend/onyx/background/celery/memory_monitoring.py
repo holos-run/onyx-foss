@@ -25,19 +25,28 @@ if is_running_in_container():
     MEMORY_LOG_MAX_BYTES = 10 * 1024 * 1024  # 10MB
     MEMORY_LOG_BACKUP_COUNT = 5  # Keep 5 backup files
 
-    # Ensure log directory exists
-    os.makedirs(MEMORY_LOG_DIR, exist_ok=True)
-
     # Create a dedicated logger for memory monitoring
     memory_logger = logging.getLogger("memory_monitoring")
     memory_logger.setLevel(logging.INFO)
 
-    # Create a rotating file handler
-    memory_handler = RotatingFileHandler(
-        MEMORY_LOG_FILE,
-        maxBytes=MEMORY_LOG_MAX_BYTES,
-        backupCount=MEMORY_LOG_BACKUP_COUNT,
-    )
+    # Create a rotating file handler. A process that cannot write the log
+    # directory, such as root without CAP_DAC_OVERRIDE in a sandbox where the
+    # directory belongs to the onyx user, logs to stderr instead of failing
+    # at import, as the application logger does.
+    memory_handler: logging.Handler
+    try:
+        os.makedirs(MEMORY_LOG_DIR, exist_ok=True)
+        memory_handler = RotatingFileHandler(
+            MEMORY_LOG_FILE,
+            maxBytes=MEMORY_LOG_MAX_BYTES,
+            backupCount=MEMORY_LOG_BACKUP_COUNT,
+        )
+    except OSError:
+        logger.warning(
+            "Cannot write memory logs under %s; logging them to stderr.",
+            MEMORY_LOG_DIR,
+        )
+        memory_handler = logging.StreamHandler()
 
     # Create a formatter that includes all relevant information
     memory_formatter = logging.Formatter(
