@@ -61,9 +61,11 @@ primary_region = 'mar'
   auto_start_machines = true
   min_machines_running = 0
 
+# 2 CPUs, under the kind's cap of 3, so that a layer and two previews fit
+# marina's three gVisor workers. Substrate books a Machine's limits.
 [[vm]]
   cpu_kind = 'shared'
-  cpus = 3
+  cpus = 2
   memory = '8gb'
 
 [holos]

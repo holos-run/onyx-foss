@@ -77,9 +77,11 @@ primary_region = 'mar'
 
 # No [http_service]: the background answers no requests.
 
+# 2 CPUs: Substrate books a Machine's limits, and at 3 the background, which
+# never idles, left room on marina's workers for one preview, not two.
 [[vm]]
   cpu_kind = 'shared'
-  cpus = 3
+  cpus = 2
   memory = '6gb'
 
 [holos]

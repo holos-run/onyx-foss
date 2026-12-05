@@ -54,9 +54,10 @@ For a preview, create the app with `--kind onyx-preview --root <layer>` and
 deploy with `fly.preview.toml`. The layer must be built first: its three apps
 deployed, `alembic upgrade head` and `setup_onyx` run once. The layer gives the
 preview its hosts and credentials; nobody sets them with `fly secrets set`. A
-preview is one Machine of 3 CPUs and 8 GB, not the plan's 4 CPUs: the kind's
-cap, since a Machine runs on one of marina's general workers, which have 3950m
-each.
+preview is one Machine of 2 CPUs and 8 GB. The kind's cap is 3 CPUs, since a
+Machine runs on one of marina's three gVisor workers, which book 4 CPUs each;
+at 2 CPUs a layer and two previews fit them with room for a wake
+(Preview_Environments, marina-has-room-for-a-layer-and-two-previews).
 
 ## The containers
 
@@ -220,7 +221,7 @@ workflow as `previews-worker`. Previews join the same layer.
 | --- | --- | --- | --- |
 | `<layer>-rustfs` | `layer-rustfs/` | `app` (nginx, built) on `:80`, `rustfs` on `127.0.0.1:9000` | 1 CPU, 2 GB, `/data` mount of 1 GB |
 | `<layer>-opensearch` | `layer-opensearch/` | `app` (nginx, built) on `:80`, `opensearch` on `127.0.0.1:9200` | 2 CPUs, 5 GB, data mount of 1 GB |
-| `<layer>-background` | `compose.layer-background.yaml`, `fly.layer-background.toml` | `background` (built, supervisord with Celery and beat), `indexing` (model server) on `127.0.0.1:9000` | 3 CPUs, 6 GB, no mount |
+| `<layer>-background` | `compose.layer-background.yaml`, `fly.layer-background.toml` | `background` (built, supervisord with Celery and beat), `indexing` (model server) on `127.0.0.1:9000` | 2 CPUs, 6 GB, no mount |
 
 **Reaching them.** A member of the layer reaches `<layer>-rustfs` and
 `<layer>-opensearch` at their set names,
