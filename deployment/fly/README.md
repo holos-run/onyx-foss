@@ -322,7 +322,12 @@ check; 32 random letters and digits do.
 
 The layer workflow runs these as `previews-worker`, in this order, once the
 layer's record is ready and before any preview: RustFS and OpenSearch first,
-since the background and `setup_onyx` use them. A serving member deployed after
+since the background and `setup_onyx` use them. The background runs the layer's
+one-time setup itself, before its workers start: `alembic upgrade head`, then
+`python -m onyx.holos_layer_setup`, which runs `setup_onyx` and creates the file
+store's bucket. Both are idempotent, so each start of the background runs them
+again. Deploy previews once its log says "The persistence layer's setup is
+done." A serving member deployed after
 a preview reaches that preview only at its next deploy.
 
 ```sh

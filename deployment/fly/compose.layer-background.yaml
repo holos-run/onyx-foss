@@ -24,6 +24,11 @@ services:
         printf '%s\n' "${POSTGRES_CA_PEM}" > "${POSTGRES_SSLROOTCERT}"
         : "${REDIS_CA_PEM:?the layer sets REDIS_CA_PEM in the secrets of its members}"
         printf '%s\n' "${REDIS_CA_PEM}" > "${REDIS_SSL_CA_CERTS}"
+        # The layer's one-time setup, which its previews skip: the
+        # migrations, then setup_onyx and the file store's bucket. Both are
+        # idempotent, so each start of the background runs them again.
+        alembic upgrade head
+        python -m onyx.holos_layer_setup
         # Onyx's supervisord config, less two programs the layer does not
         # run, to keep within the Machine's memory: the Discord bot, which
         # has no token, and the worker of Craft's scheduled tasks, which need
