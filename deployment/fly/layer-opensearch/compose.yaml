@@ -37,6 +37,15 @@ services:
   #
   # No memory lock (the container cannot lock memory) and no mmap, which needs
   # vm.max_map_count; the performance analyzer, a second JVM, does not run.
+  #
+  # Only the plugins Onyx uses are loaded: security for the admin user, k-NN
+  # for its vector fields and neural-search for the hybrid query and its
+  # normalization-processor search pipeline. The command removes the image's
+  # other 23 plugins, about 1 GB, from the container's own filesystem before
+  # each start. A first boot is CPU-bound on gVisor; without them it takes
+  # about 30% less CPU and 25% less time (measured with docker at 2 CPUs: 74 s
+  # of CPU and 43 s against 106 s and 58 s). With them the boot ran past the
+  # 5-minute wakeup probe on a busy node.
   opensearch:
     image: docker.io/opensearchproject/opensearch:3.10.1@sha256:02358b2be62b268a404a54581184d027ac0dfa8f875be15fe4c4fa3f8884f464
     command:
@@ -60,6 +69,12 @@ services:
         keytool -importcert -alias node -file "$C/transport.crt" -storetype PKCS12 \
           -keystore "$C/transport-trust.p12" -storepass "$pass" -noprompt 2>/dev/null
         unset OPENSEARCH_ADMIN_PASSWORD OPENSEARCH_INITIAL_ADMIN_PASSWORD
+        for p in /usr/share/opensearch/plugins/*; do
+          case "${p##*/}" in
+            opensearch-security|opensearch-knn|opensearch-neural-search) ;;
+            *) rm -rf "$p" ;;
+          esac
+        done
         exec ./opensearch-docker-entrypoint.sh opensearch \
           -Ediscovery.type=single-node \
           -Enetwork.host=127.0.0.1 \

@@ -268,10 +268,17 @@ to no other, on loopback. Checked locally against the image: `readall`,
 layer's password gets a green `_cluster/health`, and the security API lists
 `admin` alone. TLS on HTTP is off (`plugins.security.ssl.http.enabled=false`),
 since only nginx on loopback reaches it. The performance
-analyzer, a second JVM, does not run. The wakeup probe, `/_holos/ready`, is
+analyzer, a second JVM, does not run. Only three of the image's 26 plugins
+load: security, k-NN for Onyx's vector fields, and neural-search for its
+hybrid query and `normalization-processor` search pipeline. The command removes
+the others, about 1 GB, before each start. The wakeup probe, `/_holos/ready`, is
 answered 200 by nginx once OpenSearch answers a request without credentials
-with 401, so it waits for the security plugin; a first boot takes about a
-minute.
+with 401, so it waits for the security plugin. nginx does not log it, since
+Substrate polls it every millisecond. A first boot takes under a minute on a
+laptop, but several on marina's gVisor workers, where it is CPU-bound: with
+every plugin it took over 4 minutes, and past 5 on a busy node. The check's
+`grace_period`, 480s, is how long Substrate waits for the probe before it
+crashes the actor.
 
 **Background.** The Celery workers and beat run under Onyx's supervisord, as
 upstream's `background` service runs them, less the Discord bot and Craft's

@@ -31,15 +31,19 @@ primary_region = 'mar'
   auto_start_machines = true
   min_machines_running = 0
 
-  # The wakeup probe: 200 once OpenSearch answers (nginx.conf). A first boot
-  # installs the security plugin's demo configuration and takes a minute or two.
+  # The wakeup probe: 200 once OpenSearch answers (nginx.conf). Its grace
+  # period is how long Substrate waits for it before it crashes the actor.
+  # A first boot on gVisor is CPU-bound: it took over 4 minutes on marina
+  # with every plugin loaded, and past 5 on a busy node. The image pull and
+  # this probe share two bounds: machines-api's 10-minute bound on a resume,
+  # and the layer workflow's 15-minute fly deploy --wait-timeout.
   [[http_service.checks]]
     type = 'http'
     method = 'GET'
     path = '/_holos/ready'
     interval = '15s'
     timeout = '5s'
-    grace_period = '300s'
+    grace_period = '480s'
 
 [[vm]]
   cpu_kind = 'shared'
