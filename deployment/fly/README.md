@@ -169,15 +169,15 @@ sets at boot outside that count:
 
 | Secret | standalone | preview | What it is |
 | --- | --- | --- | --- |
-| `POSTGRES_HOST`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | yes | yes | The CNPG `-rw` Service, `<cluster>-rw.<ns>.svc.cluster.local`, and its app user. The host must match the server certificate (`verify-full`). |
+| `POSTGRES_HOST`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | yes | yes | The CNPG `-rw` Service, `<cluster>-rw.<ns>.svc.cluster.local`, and its user: the app user in a standalone preview, the layer's member role in a preview. The host must match the server certificate (`verify-full`). |
 | `POSTGRES_CA_PEM` | yes | yes | The CNPG cluster's CA certificate, PEM. |
 | `USER_AUTH_SECRET` | yes | yes | Signs Onyx's tokens; the api refuses to start without it. Shared by every preview of a layer. |
 | `ENCRYPTION_KEY_SECRET` | optional | optional | Protects nothing today: the MIT edition ignores it. `onyx/utils/encryption.py` stores connector and provider secrets as plain text and logs a warning when a key is set. It takes effect only if the Enterprise backend comes back; then every preview of a layer must share it. |
 | `WEB_DOMAIN` | yes | yes | `https://<app>.<apps domain>`. The preview's own kind writes it. |
 | `REDIS_HOST`, `REDIS_PASSWORD` | no | yes | The layer's Valkey Service, `valkey.<layer>.svc.cluster.local`. The host must match the server certificate (`REDIS_SSL_CHECK_HOSTNAME=true`). |
 | `REDIS_CA_PEM` | no | yes | The CA of the layer's Valkey certificate, PEM. |
-| `OPENSEARCH_HOST`, `OPENSEARCH_ADMIN_USERNAME`, `OPENSEARCH_ADMIN_PASSWORD` | no | yes | The layer's OpenSearch app at its set name, `set-<layer>-opensearch.machines-api.svc.cluster.local`, port 8082 (`OPENSEARCH_REST_API_PORT`), and its admin user. |
-| `S3_ENDPOINT_URL`, `S3_AWS_ACCESS_KEY_ID`, `S3_AWS_SECRET_ACCESS_KEY` | no | yes | The layer's RustFS app at its set name, `http://set-<layer>-rustfs.machines-api.svc.cluster.local:8082`, and its key. |
+| `OPENSEARCH_HOST`, `OPENSEARCH_ADMIN_USERNAME`, `OPENSEARCH_ADMIN_PASSWORD` | no | yes | The layer's OpenSearch app at its set name, `set-<layer>-opensearch.machines-api.svc.cluster.local`, port 8082 (`OPENSEARCH_REST_API_PORT`), and the layer's member user, not `admin`. |
+| `S3_ENDPOINT_URL`, `S3_AWS_ACCESS_KEY_ID`, `S3_AWS_SECRET_ACCESS_KEY` | no | yes | The layer's RustFS app at its set name, `http://set-<layer>-rustfs.machines-api.svc.cluster.local:8082`, and the key of the layer's member user, not the root key. |
 
 In a standalone preview the kind writes its secrets into the app's own
 Secret. In a preview, every one of them but `WEB_DOMAIN` comes from the layer:
@@ -261,7 +261,8 @@ probe is RustFS's own `/health`.
 **OpenSearch.** One node (`discovery.type=single-node`, so the bootstrap checks
 do not apply), bound to `127.0.0.1`, a heap of 2 GB, no memory lock and no mmap
 (`node.store.allow_mmap=false`, since `vm.max_map_count` cannot be raised in a
-Machine). The security plugin stays on with basic auth and one user, `admin`.
+Machine). The security plugin stays on with basic auth and one user, `admin`,
+until the background adds the members' user.
 The demo configuration is not installed (`DISABLE_INSTALL_DEMO_CONFIG=true`),
 since it adds users whose passwords are public, such as `readall`,
 `kibanaserver` and `anomalyadmin`. Before each start the command writes
@@ -335,7 +336,50 @@ deploys with the same values. A step is off when its variables are unset.
    Onyx's own default pair has none. One of that name that exists is left as
    it is. The beat starts its first index. The log says "The layer's web
    connector is set: https://holos.run/docs/."
-4. Last, the log says "The persistence layer's setup is done."
+4. With the `HOLOS_MEMBER_*` keys of the owner set secrets: the members'
+   scoped credentials ([Secrets the layer gives its members](#secrets-the-layer-gives-its-members)).
+   It waits up to 300 s for CloudNativePG to make the member role, grants it
+   DML on the `public` schema and sets the default privileges for tables the
+   owner makes later, then makes the RustFS user and the OpenSearch user with
+   the owner's credentials through their admin APIs. The log says "The layer's
+   members' credentials are scoped." A failure stops the setup, so the log
+   never says it is done. Without the keys the step does nothing; with only
+   some of them it fails.
+5. Last, the log says "The persistence layer's setup is done."
+
+The owner's credentials end with the setup. Before supervisord starts the
+Celery workers and beat, the background's command puts the members' scoped
+credentials in place of the owner's, and logs "The layer's background runs
+with the members' credentials." The workers take tasks from the layer's
+Valkey, which every preview can write to, so a preview can enqueue any task
+with any arguments. With the members' credentials, no task can do more than
+the preview itself could. The registered tasks that delete or create
+storage, and what they do on a layer:
+
+| Task | What it would do | On a layer |
+| --- | --- | --- |
+| `run_old_index_reclaim_task`, `check_for_old_index_reclaim` | Drop an old index, named by a `search_settings` row | Members cannot write `search_settings`; the reclaim refuses a name that is not `danswer_chunk_[a-z0-9_]+`; `onyx_member` cannot delete an index; OpenSearch refuses a wildcard delete (`action.destructive_requires_name`). |
+| `run_port_attempt_task`, `warm_index_before_swap_task`, `check_for_port` | Copy documents into a new index after a change of the search settings | No new search settings can be made, and `onyx_member` cannot create an index. |
+| Connector deletion, pruning, `process_single_user_file_delete`, `cleanup_*` | Delete documents and their chunks, and user files' objects | Data in `danswer_chunk*` and `onyx-file-store-bucket`, which any preview may delete itself. |
+| `monitor_opensearch_resources` | Read every index's stats | `_cat/indices` is refused to `onyx_member`; the task logs the error. |
+
+No registered task takes a table, bucket or index name as an argument; tasks
+that run DDL (`cloud_check_alembic`) or name schemas run only in a
+multi-tenant deployment.
+
+The workers cannot write `search_settings`, so they cannot finish an index
+swap themselves. The setup swaps, as the owner, a new index that a migration
+makes and that can serve at once. A migration whose new index needs a full
+reindex before it swaps would never swap on a layer: build a new layer for
+it.
+
+At a preview's start, its `api` and `mcp` containers run
+`python -m onyx.holos_layer_grant_wait`, which returns once the preview's user
+may read `public.alembic_version`, at once for the owner or a standalone
+preview's user. A member role has no privileges until the background grants
+them, so a preview that boots first waits, up to
+`HOLOS_LAYER_GRANT_WAIT_SECONDS` (900), and logs "Waiting for the layer's
+background to grant this preview's user."
 
 supervisord also runs `python -m onyx.holos_layer_watch`, the program
 `holos_layer_watch`, which logs to the container's stdout. It polls the
@@ -348,32 +392,72 @@ layer workflow matches these lines verbatim.
 
 ### Secrets the layer gives its members
 
-The layer writes these into its `machines-api-set-secrets`, and machines-api
-adds them to every member's secrets at boot. Nobody sets them with `fly
-secrets set`.
+The layer writes two set secrets, and machines-api adds the keys of one of them
+to each member's secrets at boot, by the member's kind. Nobody sets them with
+`fly secrets set`.
+
+- `machines-api-set-owner-secrets` goes to a member whose kind says
+  `sets.secrets: owner`: `layer-app`, the layer's own apps.
+- `machines-api-set-secrets` goes to every other member, a preview among them.
+  It holds the members' scoped credentials.
 
 | Secret | rustfs | opensearch | background | preview |
 | --- | --- | --- | --- | --- |
-| `POSTGRES_HOST`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_CA_PEM` | - | - | yes | yes |
+| `POSTGRES_HOST`, `POSTGRES_DB`, `POSTGRES_CA_PEM` | - | - | yes | yes |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD` | - | - | the owner, for the setup | `onyx_member` |
 | `REDIS_HOST`, `REDIS_PASSWORD`, `REDIS_CA_PEM` | - | - | yes | yes |
 | `S3_ENDPOINT_URL` | - | - | yes | yes |
-| `S3_AWS_ACCESS_KEY_ID`, `S3_AWS_SECRET_ACCESS_KEY` | yes, its root user | - | yes | yes |
-| `OPENSEARCH_HOST`, `OPENSEARCH_ADMIN_USERNAME` | - | - | yes | yes |
-| `OPENSEARCH_ADMIN_PASSWORD` | - | yes, its admin password | yes | yes |
+| `S3_AWS_ACCESS_KEY_ID`, `S3_AWS_SECRET_ACCESS_KEY` | yes, its root user | - | the root user, for the setup | `onyx-member` |
+| `OPENSEARCH_HOST` | - | - | yes | yes |
+| `OPENSEARCH_ADMIN_USERNAME`, `OPENSEARCH_ADMIN_PASSWORD` | - | yes, its admin password | `admin`, for the setup | `onyx_member` |
 | `USER_AUTH_SECRET` | - | - | yes | yes |
+| `HOLOS_MEMBER_POSTGRES_USER`, `HOLOS_MEMBER_POSTGRES_PASSWORD`, `HOLOS_MEMBER_S3_ACCESS_KEY_ID`, `HOLOS_MEMBER_S3_SECRET_ACCESS_KEY`, `HOLOS_MEMBER_OPENSEARCH_USERNAME`, `HOLOS_MEMBER_OPENSEARCH_PASSWORD` | yes | yes | yes | - |
 
-Every member gets all of them, as every container of a Machine gets all of its
-app's secrets.
+Every layer app gets all of the owner set secrets, as every container of a
+Machine gets all of its app's secrets. The background makes the members' users
+from the `HOLOS_MEMBER_*` keys, then runs its Celery workers as those users
+([The layer's setup](#the-layers-setup)).
 
-**A known limit: every member holds the layer's owner-level credentials.** A
-preview gets the database's owner, Valkey's one password, RustFS's root keys and
-OpenSearch's `admin`, the same as the layer's own apps, so a preview's code can
-read and change all of the layer's data, other previews' uploads and chats
-among it, and the indexes. For this demo that is accepted: the previews of a
-layer share its data by design, and the code a preview runs is the customer's
-own engineers' branches. Scoping a preview to credentials of its own is
-planned work, not done here. The OpenSearch admin password must pass OpenSearch's strength
-check; 32 random letters and digits do.
+**What a member can do.** The previews of a layer share its data by design, so
+a member can still read and change all of it: other previews' uploads and
+chats, and the documents in the indexes. It cannot change the layer itself:
+
+- PostgreSQL: `onyx_member` has `SELECT`, `INSERT`, `UPDATE` and `DELETE` on
+  the tables of `public`, and `USAGE` and `SELECT` on the sequences, so
+  `nextval` but not `setval`. It owns nothing, so it cannot create, alter,
+  drop or truncate a table. It only reads `alembic_version`, the layer's
+  schema revision, and `search_settings`, which names the indexes the
+  background makes and drops. Nobody but the owner can create in `public`. A
+  preview runs no migrations. A preview's admin change of the search
+  settings fails.
+- RustFS: `onyx-member` can list the bucket `onyx-file-store-bucket` and get,
+  put and delete its objects. Its policy denies `admin:*` and `sts:*`, so it
+  cannot change its own key, make users or service accounts, or assume a
+  role, and denies making, deleting and configuring buckets. RustFS answers
+  its `ListBuckets` with the one bucket it may read, though the policy denies
+  `s3:ListAllMyBuckets`.
+- OpenSearch: `onyx_member` reads and writes the documents of the
+  `danswer_chunk*` indexes and uses the search pipeline and point-in-time
+  searches. It cannot create, delete or change an index, its mapping or its
+  settings, or change the cluster. OpenSearch refuses to delete indexes by a
+  wildcard or `_all` to every user (`action.destructive_requires_name`). The
+  layer's nginx refuses every request that names `_security`, in its decoded
+  path or as sent, to every user but `admin`: OpenSearch lets any user change
+  its own password through the security API, and
+  `plugins.security.restapi.endpoints_disabled` does not stop that on the
+  pinned image.
+- Valkey: Onyx sends no user name, so every member uses Valkey's `default`
+  user. Its ACL refuses `@admin` commands, `FLUSHALL`, `FLUSHDB`, `SWAPDB`,
+  `KEYS`, `RESTORE`, `MIGRATE`, and `SCRIPT` and `FUNCTION` `FLUSH`, `KILL`,
+  `DELETE` and `RESTORE`. Valkey checks every `DUMP` payload it reads
+  (`sanitize-dump-payload yes`).
+- `USER_AUTH_SECRET` is shared: the previews share the users table, and a
+  member that can change that table gains nothing from the secret.
+
+A member can still change its own PostgreSQL password with `ALTER ROLE`, which
+locks out the other previews until the layer's admin sets it again. The
+OpenSearch admin password must pass OpenSearch's strength check; 32 random
+letters and digits do.
 
 ### Deploy the layer apps
 

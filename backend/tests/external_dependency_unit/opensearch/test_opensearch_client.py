@@ -184,7 +184,7 @@ def test_client(
     opensearch_available: None,  # noqa: ARG001
 ) -> Generator[OpenSearchIndexClient, None, None]:
     """Creates an OpenSearch client for testing with automatic cleanup."""
-    test_index_name = f"test_index_{uuid.uuid4().hex[:8]}"
+    test_index_name = f"danswer_chunk_test_{uuid.uuid4().hex[:8]}"
     client = OpenSearchIndexClient(index_name=test_index_name)
 
     yield client  # Test runs here.

@@ -91,6 +91,7 @@ services:
           -Eplugins.security.ssl.transport.enforce_hostname_verification=false \
           -Eplugins.security.nodes_dn=CN=opensearch-node \
           -Eplugins.security.allow_default_init_securityindex=true \
+          -Eaction.destructive_requires_name=true \
           -Eplugins.security.restapi.roles_enabled=all_access
     environment:
       OPENSEARCH_JAVA_OPTS: "-Xms2g -Xmx2g"

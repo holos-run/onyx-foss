@@ -1,0 +1,419 @@
+"""The scoped users of a Holos persistence layer's members (deployment/fly/README.md).
+
+A persistence layer gives two sets of credentials. Its own apps, the
+background among them, get the owner-level ones: the database's owner,
+RustFS's root keys and OpenSearch's admin. Every other member, each preview,
+gets credentials scoped to the layer's data, so the branch code a preview runs
+can read and change the shared data but cannot drop the schema, delete the
+bucket or an index, or change who may reach them.
+
+The platform makes the PostgreSQL role (a CloudNativePG managed role) and
+generates every member password. The background, which holds the owner-level
+credentials and the members' passwords (the HOLOS_MEMBER_* secrets), makes the
+rest at each start, after `alembic upgrade head` and setup_onyx:
+
+- PostgreSQL: DML on Onyx's tables and sequences in the public schema, also
+  for those a later migration makes, and no DDL: no CREATE on the schema, and
+  no TRUNCATE, REFERENCES or TRIGGER on a table, which only the owner holds.
+  alembic_version is read only.
+- RustFS: a user whose one policy allows the objects of Onyx's bucket and
+  nothing else, and denies every admin and STS action, so it cannot change
+  its own key or mint another.
+- OpenSearch: an internal user whose one role reads and writes the documents
+  of Onyx's indexes and reads the cluster's state, with no index, cluster or
+  security admin. The layer's nginx refuses the security plugin's REST API to
+  every user but admin, since the plugin lets any user change its own
+  password.
+
+Each step is off when its variables are unset, and idempotent: a start puts
+each user and grant as this module says, a changed password among them.
+"""
+
+import hashlib
+import json
+import os
+import time
+from datetime import datetime, timezone
+from typing import Any
+from urllib.parse import quote, urlsplit
+
+import requests
+from argon2.low_level import Type, hash_secret_raw
+from botocore.auth import SigV4Auth
+from botocore.awsrequest import AWSRequest
+from botocore.credentials import Credentials
+from Crypto.Cipher import AES
+from sqlalchemy.orm import Session
+
+from onyx.configs.app_configs import (
+    AWS_REGION_NAME,
+    OPENSEARCH_ADMIN_PASSWORD,
+    OPENSEARCH_ADMIN_USERNAME,
+    OPENSEARCH_HOST,
+    OPENSEARCH_REST_API_PORT,
+    S3_AWS_ACCESS_KEY_ID,
+    S3_AWS_SECRET_ACCESS_KEY,
+    S3_ENDPOINT_URL,
+    S3_FILE_STORE_BUCKET_NAME,
+)
+from onyx.db.holos_layer import connected_as, grant_member_role, role_exists
+from onyx.utils.logger import setup_logger
+
+logger = setup_logger()
+
+
+def _env(name: str) -> str | None:
+    value = os.environ.get(name, "").strip()
+    return value or None
+
+
+# The members' users. The layer writes the same names, and the passwords, into
+# its scoped set secrets as POSTGRES_USER, S3_AWS_ACCESS_KEY_ID and
+# OPENSEARCH_ADMIN_USERNAME.
+HOLOS_MEMBER_POSTGRES_USER = _env("HOLOS_MEMBER_POSTGRES_USER")
+# CloudNativePG sets the role's password; the setup checks only that the layer
+# gives it, since the background's workers log in with it after the setup.
+HOLOS_MEMBER_POSTGRES_PASSWORD = _env("HOLOS_MEMBER_POSTGRES_PASSWORD")
+HOLOS_MEMBER_S3_ACCESS_KEY_ID = _env("HOLOS_MEMBER_S3_ACCESS_KEY_ID")
+HOLOS_MEMBER_S3_SECRET_ACCESS_KEY = _env("HOLOS_MEMBER_S3_SECRET_ACCESS_KEY")
+HOLOS_MEMBER_OPENSEARCH_USERNAME = _env("HOLOS_MEMBER_OPENSEARCH_USERNAME")
+HOLOS_MEMBER_OPENSEARCH_PASSWORD = _env("HOLOS_MEMBER_OPENSEARCH_PASSWORD")
+
+# The RustFS policy and the OpenSearch role the members' users hold.
+MEMBER_POLICY_NAME = "onyx-layer-member"
+MEMBER_ROLE_NAME = "onyx_layer_member"
+
+# Onyx's indexes: danswer_chunk_<model>, and their alternates during a swap.
+ONYX_INDEX_PATTERN = "danswer_chunk*"
+
+# How long to wait for the platform to make the member's PostgreSQL role.
+ROLE_WAIT_SECONDS = 300
+REQUEST_TIMEOUT_SECONDS = 30
+
+
+class LayerMembersError(RuntimeError):
+    pass
+
+
+# --- PostgreSQL -------------------------------------------------------------
+
+
+def ensure_postgres_member(db_session: Session, role: str) -> None:
+    """Grant `role`, which the platform makes, DML on Onyx's tables."""
+    deadline = time.monotonic() + ROLE_WAIT_SECONDS
+    while not role_exists(db_session, role):
+        if time.monotonic() > deadline:
+            raise LayerMembersError(
+                f"The members' PostgreSQL role {role} does not exist; the layer makes it."
+            )
+        db_session.rollback()
+        time.sleep(5)
+    if connected_as(db_session, role):
+        raise LayerMembersError(
+            "The background connects as the members' role; it needs the owner's."
+        )
+    grant_member_role(db_session, role)
+    logger.notice("The layer's members' PostgreSQL role is granted: %s.", role)
+
+
+# --- RustFS -----------------------------------------------------------------
+
+# The MinIO admin API's encrypted payload, which RustFS reads as MinIO does:
+# a 32-byte salt, the AEAD's ID (0 for AES-256-GCM), an 8-byte nonce, then
+# the payload in 16 KiB chunks, each sealed with an Argon2id key of the
+# caller's secret key.
+_SALT_LEN = 32
+_NONCE_LEN = 8
+_CHUNK_SIZE = 16 * 1024
+
+
+def _admin_key(secret: str, salt: bytes) -> bytes:
+    return hash_secret_raw(
+        secret=secret.encode(),
+        salt=salt,
+        time_cost=1,
+        memory_cost=65536,
+        parallelism=4,
+        hash_len=32,
+        type=Type.ID,
+        version=19,
+    )
+
+
+def encrypt_admin_payload(payload: bytes, secret: str) -> bytes:
+    salt = os.urandom(_SALT_LEN)
+    nonce = os.urandom(_NONCE_LEN)
+    key = _admin_key(secret, salt)
+    # The additional data: a zero byte, then the GCM tag of nothing under
+    # the nonce padded with a zero counter; its first byte is 0x80 for the
+    # last chunk.
+    additional = b"\x00" + AES.new(key, AES.MODE_GCM, nonce + b"\x00" * 4).digest()
+    chunks = range(0, len(payload), _CHUNK_SIZE) if payload else range(1)
+    out = salt + b"\x00" + nonce
+    for seq, start in enumerate(chunks, start=1):
+        if start == chunks[-1]:
+            additional = b"\x80" + additional[1:]
+        cipher = AES.new(key, AES.MODE_GCM, nonce + seq.to_bytes(4, "little"))
+        cipher.update(additional)
+        sealed, tag = cipher.encrypt_and_digest(payload[start : start + _CHUNK_SIZE])
+        out += sealed + tag
+    return out
+
+
+def member_s3_policy(bucket: str) -> dict[str, Any]:
+    """The members' RustFS policy: Onyx's objects in `bucket`, and the bucket
+    check Onyx makes at start; no bucket creation, deletion or policy, no
+    other bucket, no bucket list, and no admin or STS action. A Deny wins
+    over any Allow."""
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Action": [
+                    "s3:ListBucket",
+                    "s3:GetBucketLocation",
+                    "s3:ListBucketMultipartUploads",
+                ],
+                "Resource": [f"arn:aws:s3:::{bucket}"],
+            },
+            {
+                "Effect": "Allow",
+                "Action": [
+                    "s3:GetObject",
+                    "s3:PutObject",
+                    "s3:DeleteObject",
+                    "s3:AbortMultipartUpload",
+                    "s3:ListMultipartUploadParts",
+                ],
+                "Resource": [f"arn:aws:s3:::{bucket}/*"],
+            },
+            # Nothing above allows these, but say so: a member never lists
+            # the layer's buckets or makes, drops or reconfigures one.
+            {
+                "Effect": "Deny",
+                "Action": [
+                    "s3:ListAllMyBuckets",
+                    "s3:CreateBucket",
+                    "s3:DeleteBucket",
+                    "s3:PutBucketPolicy",
+                    "s3:DeleteBucketPolicy",
+                    "s3:PutBucketLifecycle",
+                    "s3:PutBucketVersioning",
+                    "s3:PutBucketObjectLockConfiguration",
+                    "s3:PutReplicationConfiguration",
+                    "s3:PutBucketNotification",
+                ],
+                "Resource": ["arn:aws:s3:::*"],
+            },
+            # RustFS, as MinIO, lets a user change its own secret key unless
+            # a policy denies it: that would lock every other member out.
+            {"Effect": "Deny", "Action": ["admin:*"], "Resource": ["arn:aws:s3:::*"]},
+            {"Effect": "Deny", "Action": ["sts:*"], "Resource": ["arn:aws:s3:::*"]},
+        ],
+    }
+
+
+class RustFSAdmin:
+    """The few calls of the MinIO admin API, which RustFS serves, that make a
+    user with one policy, signed with the root's key."""
+
+    def __init__(self, endpoint: str, access_key: str, secret_key: str, region: str):
+        self._endpoint = endpoint.rstrip("/")
+        self._secret_key = secret_key
+        self._credentials = Credentials(access_key, secret_key)
+        self._region = region
+
+    def _call(self, command: str, query: dict[str, str], body: bytes) -> None:
+        qs = "&".join(
+            f"{quote(k, safe='')}={quote(v, safe='')}" for k, v in sorted(query.items())
+        )
+        url = f"{self._endpoint}/minio/admin/v3/{command}?{qs}"
+        headers = {
+            "Content-Type": "application/octet-stream",
+            "X-Amz-Content-Sha256": hashlib.sha256(body).hexdigest(),
+            "X-Amz-Date": datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
+        }
+        req = AWSRequest(method="PUT", url=url, data=body, headers=headers)
+        SigV4Auth(self._credentials, "s3", self._region).add_auth(req)
+        resp = requests.put(
+            url, data=body, headers=dict(req.headers), timeout=REQUEST_TIMEOUT_SECONDS
+        )
+        if resp.status_code >= 300:
+            # The answer names no credential; a key never reaches a log.
+            raise LayerMembersError(
+                f"RustFS refused {command}: {resp.status_code} {resp.text[:200]}"
+            )
+
+    def add_policy(self, name: str, policy: dict[str, Any]) -> None:
+        self._call("add-canned-policy", {"name": name}, json.dumps(policy).encode())
+
+    def add_user(self, access_key: str, secret_key: str) -> None:
+        body = json.dumps({"status": "enabled", "secretKey": secret_key}).encode()
+        self._call(
+            "add-user",
+            {"accessKey": access_key},
+            encrypt_admin_payload(body, self._secret_key),
+        )
+
+    def set_user_policy(self, policy: str, user: str) -> None:
+        self._call(
+            "set-user-or-group-policy",
+            {"policyName": policy, "userOrGroup": user, "isGroup": "false"},
+            b"",
+        )
+
+
+def ensure_s3_member(access_key: str, secret_key: str) -> None:
+    if not (S3_ENDPOINT_URL and S3_AWS_ACCESS_KEY_ID and S3_AWS_SECRET_ACCESS_KEY):
+        raise LayerMembersError(
+            "The members' RustFS user needs the layer's S3 endpoint and root key."
+        )
+    if access_key == S3_AWS_ACCESS_KEY_ID:
+        raise LayerMembersError("The members' RustFS key is the root's.")
+    admin = RustFSAdmin(
+        S3_ENDPOINT_URL,
+        S3_AWS_ACCESS_KEY_ID,
+        S3_AWS_SECRET_ACCESS_KEY,
+        AWS_REGION_NAME,
+    )
+    admin.add_policy(MEMBER_POLICY_NAME, member_s3_policy(S3_FILE_STORE_BUCKET_NAME))
+    admin.add_user(access_key, secret_key)
+    admin.set_user_policy(MEMBER_POLICY_NAME, access_key)
+    logger.notice("The layer's members' RustFS user is set: %s.", access_key)
+
+
+# --- OpenSearch -------------------------------------------------------------
+
+
+def member_opensearch_role() -> dict[str, Any]:
+    """The members' OpenSearch role: the documents of Onyx's indexes, read and
+    written, by id, by query and in bulk, with the mappings, settings, stats
+    and analyzers read; the cluster's health, nodes' and k-NN stats read, and
+    the multi-index reads. No index is created, deleted, closed or remapped,
+    no cluster setting or search pipeline changed, and no security API used.
+    """
+    return {
+        "description": (
+            "The members of a Holos persistence layer: Onyx's documents, "
+            "with no index, cluster or security admin."
+        ),
+        "cluster_permissions": [
+            "cluster_monitor",
+            "cluster_composite_ops",
+            "indices:data/read/scroll*",
+            "cluster:admin/knn_stats_action",
+        ],
+        "index_permissions": [
+            {
+                "index_patterns": [ONYX_INDEX_PATTERN],
+                "allowed_actions": [
+                    "indices:data/read*",
+                    "indices:data/write*",
+                    "indices:admin/mapping/auto_put",
+                    "indices_monitor",
+                    "indices:admin/get",
+                    "indices:admin/mappings/get",
+                    "indices:admin/mappings/fields/get*",
+                    "indices:admin/refresh*",
+                    "indices:admin/analyze",
+                    "manage_point_in_time",
+                ],
+            }
+        ],
+    }
+
+
+def _opensearch_base() -> str:
+    host = OPENSEARCH_HOST
+    if not host:
+        raise LayerMembersError("The members' OpenSearch user needs OPENSEARCH_HOST.")
+    if "://" not in host:
+        host = f"http://{host}"
+    parts = urlsplit(host)
+    port = parts.port or OPENSEARCH_REST_API_PORT
+    return f"{parts.scheme}://{parts.hostname}:{port}"
+
+
+def ensure_opensearch_member(username: str, password: str) -> None:
+    if not OPENSEARCH_ADMIN_PASSWORD:
+        raise LayerMembersError(
+            "The members' OpenSearch user needs the layer's admin password."
+        )
+    if username == OPENSEARCH_ADMIN_USERNAME:
+        raise LayerMembersError("The members' OpenSearch user is the admin.")
+    base = _opensearch_base() + "/_plugins/_security/api"
+    auth = (OPENSEARCH_ADMIN_USERNAME, OPENSEARCH_ADMIN_PASSWORD)
+    for path, body in (
+        (f"/roles/{MEMBER_ROLE_NAME}", member_opensearch_role()),
+        (
+            f"/internalusers/{username}",
+            {
+                "password": password,
+                "description": "The members of the Holos persistence layer",
+            },
+        ),
+        (f"/rolesmapping/{MEMBER_ROLE_NAME}", {"users": [username]}),
+    ):
+        resp = requests.put(
+            base + path, json=body, auth=auth, timeout=REQUEST_TIMEOUT_SECONDS
+        )
+        if resp.status_code >= 300:
+            raise LayerMembersError(
+                f"OpenSearch refused PUT {path}: {resp.status_code} {resp.text[:200]}"
+            )
+    logger.notice("The layer's members' OpenSearch user is set: %s.", username)
+
+
+# --- All --------------------------------------------------------------------
+
+
+def configured() -> bool:
+    return any(
+        (
+            HOLOS_MEMBER_POSTGRES_USER,
+            HOLOS_MEMBER_S3_ACCESS_KEY_ID,
+            HOLOS_MEMBER_OPENSEARCH_USERNAME,
+        )
+    )
+
+
+def ensure_layer_members(db_session: Session) -> None:
+    """Make each of the members' users the environment names. A layer that
+    names one names all three: a preview with the owner's credentials for one
+    service and scoped ones for another is a mistake, not a choice."""
+    if not configured():
+        return
+    missing = [
+        name
+        for name, value in (
+            ("HOLOS_MEMBER_POSTGRES_USER", HOLOS_MEMBER_POSTGRES_USER),
+            ("HOLOS_MEMBER_POSTGRES_PASSWORD", HOLOS_MEMBER_POSTGRES_PASSWORD),
+            ("HOLOS_MEMBER_S3_ACCESS_KEY_ID", HOLOS_MEMBER_S3_ACCESS_KEY_ID),
+            ("HOLOS_MEMBER_S3_SECRET_ACCESS_KEY", HOLOS_MEMBER_S3_SECRET_ACCESS_KEY),
+            ("HOLOS_MEMBER_OPENSEARCH_USERNAME", HOLOS_MEMBER_OPENSEARCH_USERNAME),
+            ("HOLOS_MEMBER_OPENSEARCH_PASSWORD", HOLOS_MEMBER_OPENSEARCH_PASSWORD),
+        )
+        if not value
+    ]
+    if missing:
+        raise LayerMembersError(
+            "The layer sets some of its members' credentials but not "
+            + ", ".join(missing)
+            + "."
+        )
+    if not (
+        HOLOS_MEMBER_POSTGRES_USER
+        and HOLOS_MEMBER_S3_ACCESS_KEY_ID
+        and HOLOS_MEMBER_S3_SECRET_ACCESS_KEY
+        and HOLOS_MEMBER_OPENSEARCH_USERNAME
+        and HOLOS_MEMBER_OPENSEARCH_PASSWORD
+    ):
+        raise RuntimeError("Bug: every member variable is set past the check above.")
+    ensure_postgres_member(db_session, HOLOS_MEMBER_POSTGRES_USER)
+    ensure_s3_member(HOLOS_MEMBER_S3_ACCESS_KEY_ID, HOLOS_MEMBER_S3_SECRET_ACCESS_KEY)
+    ensure_opensearch_member(
+        HOLOS_MEMBER_OPENSEARCH_USERNAME, HOLOS_MEMBER_OPENSEARCH_PASSWORD
+    )
+    # The layer workflow may match this line; it comes before the setup's last.
+    logger.notice("The layer's members' credentials are scoped.")
