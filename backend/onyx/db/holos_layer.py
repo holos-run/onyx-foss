@@ -1,7 +1,7 @@
 """Database operations of a Holos persistence layer's setup and watch
-(onyx.holos_layer_setup, onyx.holos_layer_watch)."""
+(onyx.holos_layer_setup, onyx.holos_layer_members, onyx.holos_layer_watch)."""
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from onyx.configs.constants import DocumentSource
@@ -64,3 +64,77 @@ def create_unowned_public_cc_pair(
     db_session.add(pair)
     db_session.commit()
     return pair.id
+
+
+def role_exists(db_session: Session, role: str) -> bool:
+    return bool(
+        db_session.execute(
+            text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}
+        ).scalar()
+    )
+
+
+def connected_as(db_session: Session, role: str) -> bool:
+    return bool(
+        db_session.execute(text("SELECT current_user = :r"), {"r": role}).scalar()
+    )
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+# The tables a member reads alone. alembic_version is the layer's schema
+# revision. search_settings names the indexes the layer's background creates,
+# swaps and reclaims: a member that wrote it could steer the background into
+# dropping an index.
+MEMBER_READ_ONLY_TABLES = ("alembic_version", "search_settings")
+
+
+def member_grant_statements(role: str) -> list[str]:
+    """The statements, run as the schema's owner, that give `role` DML on
+    the tables of the public schema, now and for those the owner makes later,
+    and nothing more: no CREATE on the schema; no TRUNCATE, REFERENCES or
+    TRIGGER; no setval on a sequence; and only SELECT on
+    MEMBER_READ_ONLY_TABLES."""
+    r = _quote_ident(role)
+    return [
+        # PostgreSQL 15 and later already refuse PUBLIC this; say it anyway.
+        "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+        f"GRANT USAGE ON SCHEMA public TO {r}",
+        f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {r}",
+        # USAGE gives nextval and currval; UPDATE, which gives setval, is
+        # revoked in case an earlier version of this list granted it.
+        f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {r}",
+        f"REVOKE UPDATE ON ALL SEQUENCES IN SCHEMA public FROM {r}",
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA public "
+        f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {r}",
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA public "
+        f"GRANT USAGE, SELECT ON SEQUENCES TO {r}",
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA public "
+        f"REVOKE UPDATE ON SEQUENCES FROM {r}",
+    ] + [
+        f"REVOKE INSERT, UPDATE, DELETE ON TABLE public.{_quote_ident(t)} FROM {r}"
+        for t in MEMBER_READ_ONLY_TABLES
+    ]
+
+
+def grant_member_role(db_session: Session, role: str) -> None:
+    """Run member_grant_statements as the session's user, the owner."""
+    for statement in member_grant_statements(role):
+        db_session.execute(text(statement))
+    db_session.commit()
+
+
+def can_read_schema_revision(db_session: Session) -> bool:
+    """Whether the session's user may read public.alembic_version. A layer's
+    owner always may; its member role may once the background has run
+    grant_member_role, which grants every privilege in one transaction."""
+    return bool(
+        db_session.execute(
+            text(
+                "SELECT to_regclass('public.alembic_version') IS NOT NULL "
+                "AND has_table_privilege('public.alembic_version', 'SELECT')"
+            )
+        ).scalar()
+    )

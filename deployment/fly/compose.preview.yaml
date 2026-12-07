@@ -31,6 +31,9 @@ services:
         printf '%s\n' "${POSTGRES_CA_PEM}" > "${POSTGRES_SSLROOTCERT}"
         : "${REDIS_CA_PEM:?the layer sets REDIS_CA_PEM in the secrets of its members}"
         printf '%s\n' "${REDIS_CA_PEM}" > "${REDIS_SSL_CA_CERTS}"
+        # The layer's member role has no privileges until the layer's
+        # background grants them; wait for them (README.md, The layer's setup).
+        python -m onyx.holos_layer_grant_wait
         exec uvicorn onyx.main:app --host 127.0.0.1 --port 8080
 
   mcp:
@@ -44,6 +47,9 @@ services:
         printf '%s\n' "${POSTGRES_CA_PEM}" > "${POSTGRES_SSLROOTCERT}"
         : "${REDIS_CA_PEM:?the layer sets REDIS_CA_PEM in the secrets of its members}"
         printf '%s\n' "${REDIS_CA_PEM}" > "${REDIS_SSL_CA_CERTS}"
+        # The layer's member role has no privileges until the layer's
+        # background grants them; wait for them (README.md, The layer's setup).
+        python -m onyx.holos_layer_grant_wait
         exec python -m onyx.mcp_server_main
     environment:
       MCP_SERVER_ENABLED: "true"

@@ -31,6 +31,23 @@ services:
         # start of the background runs them again.
         alembic upgrade head
         python -m onyx.holos_layer_setup
+        # The owner's credentials end with the setup. The Celery workers and
+        # beat take tasks that previews enqueue, so they run with the
+        # members' scoped credentials, and can do no more than a preview
+        # can: no DDL, no index or bucket drops, no security changes.
+        if [ -n "${HOLOS_MEMBER_POSTGRES_USER:-}" ]; then
+          : "${HOLOS_MEMBER_POSTGRES_PASSWORD:?the layer sets HOLOS_MEMBER_POSTGRES_PASSWORD beside HOLOS_MEMBER_POSTGRES_USER}"
+          export POSTGRES_USER="${HOLOS_MEMBER_POSTGRES_USER}"
+          export POSTGRES_PASSWORD="${HOLOS_MEMBER_POSTGRES_PASSWORD}"
+          export S3_AWS_ACCESS_KEY_ID="${HOLOS_MEMBER_S3_ACCESS_KEY_ID:?}"
+          export S3_AWS_SECRET_ACCESS_KEY="${HOLOS_MEMBER_S3_SECRET_ACCESS_KEY:?}"
+          export OPENSEARCH_ADMIN_USERNAME="${HOLOS_MEMBER_OPENSEARCH_USERNAME:?}"
+          export OPENSEARCH_ADMIN_PASSWORD="${HOLOS_MEMBER_OPENSEARCH_PASSWORD:?}"
+          unset HOLOS_MEMBER_POSTGRES_USER HOLOS_MEMBER_POSTGRES_PASSWORD \
+            HOLOS_MEMBER_S3_ACCESS_KEY_ID HOLOS_MEMBER_S3_SECRET_ACCESS_KEY \
+            HOLOS_MEMBER_OPENSEARCH_USERNAME HOLOS_MEMBER_OPENSEARCH_PASSWORD
+          echo "The layer's background runs with the members' credentials."
+        fi
         # Onyx's supervisord config, less two programs the layer does not
         # run, to keep within the Machine's memory: the Discord bot, which
         # has no token, and the worker of Craft's scheduled tasks, which need

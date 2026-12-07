@@ -3,6 +3,7 @@ reindex. Deployment-mode-aware and idempotent — safe to re-run until it report
 COMPLETE. Driven by the reclaim beat task (background/celery/tasks/index_reclaim).
 """
 
+import re
 from enum import Enum
 
 from onyx.configs.app_configs import OLD_INDEX_RECLAIM_DELETE_BATCH_SIZE
@@ -12,6 +13,12 @@ from onyx.document_index.opensearch.schema import TENANT_ID_FIELD_NAME
 from onyx.utils.logger import setup_logger
 
 logger = setup_logger()
+
+# The names Onyx gives its indexes: danswer_chunk_ and a model name folded by
+# clean_model_name, with ALT_INDEX_SUFFIX on an alternate. The name comes from
+# a search_settings row, so the reclaim refuses any other name, such as a
+# wildcard, a list or another index, before it drops anything.
+_ONYX_INDEX_NAME = re.compile(r"danswer_chunk_[a-z0-9_]+")
 
 
 class ReclaimOutcome(str, Enum):
@@ -31,6 +38,10 @@ def reclaim_index_data(index_name: str, tenant_state: TenantState) -> ReclaimOut
     client timeout. Verify by count: COMPLETE only once zero of the tenant's docs
     remain, else INCOMPLETE so the caller re-runs.
     """
+    if not _ONYX_INDEX_NAME.fullmatch(index_name):
+        raise ValueError(
+            f"Refusing to reclaim {index_name!r}: it is not the name of an Onyx index."
+        )
     with OpenSearchIndexClient(index_name=index_name) as client:
         if not client.index_exists():
             logger.info("Old index %s already gone; nothing to reclaim.", index_name)
