@@ -70,7 +70,15 @@ at 2 CPUs a layer and two previews fit them with room for a wake
 | `model` | `ghcr.io/holos-run/onyx-model-server` | `0.0.0.0:9000` | no | yes |
 
 The nginx container is named `app`. machines-api puts the wake probe on the
-container named `app`, and the router sends traffic to port 80. The other
+container named `app`, and the router sends traffic to port 80. In a preview
+the probe is `fly.preview.toml`'s check, `GET /api/health`, which nginx sends
+to the api's `/health`: the Machine counts as started, and `fly deploy` waits,
+until the api answers, so the first cold start happens during the deploy, not
+in front of a reviewer. Its `grace_period` of 540s is the probe's timeout,
+after which Substrate crashes the actor; it stays under the 10 minutes
+machines-api waits for one resume. While a preview wakes, a person who opens
+it sees machines-api's waking page, which reloads itself until the app
+answers. The other
 containers listen on loopback alone, except the model server: Onyx hard-codes
 its bind address to `0.0.0.0`. That is accepted. The router sends only port 80
 to the actor, and the model server holds no data and needs no credentials: it

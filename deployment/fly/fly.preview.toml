@@ -61,6 +61,21 @@ primary_region = 'mar'
   auto_start_machines = true
   min_machines_running = 0
 
+  # The wakeup probe: the api's own /health, through nginx, which strips /api.
+  # machines-api makes it the probe of the `app` container, so a Machine is
+  # started, and `fly deploy` done, only once the api answers, and a reviewer
+  # who opens a sleeping preview sees machines-api's waking page until then.
+  # The grace period is the probe's timeout, after which Substrate crashes the
+  # actor: a cold boot of five containers can take minutes, and 540s stays
+  # under the 10 minutes machines-api waits for one resume.
+  [[http_service.checks]]
+    type = 'http'
+    method = 'GET'
+    path = '/api/health'
+    interval = '15s'
+    timeout = '5s'
+    grace_period = '540s'
+
 # 2 CPUs, under the kind's cap of 3, so that a layer and two previews fit
 # marina's three gVisor workers. Substrate books a Machine's limits.
 [[vm]]
