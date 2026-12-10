@@ -1,5 +1,5 @@
 # fly.toml for an Onyx preview that joins a persistence layer (kind
-# onyx-preview). Deploy from backend/, which is the build context:
+# onyx-app). Deploy from backend/, which is the build context:
 #
 #   cd backend && fly deploy -a <app> --config ../deployment/fly/fly.preview.toml
 #
@@ -84,7 +84,7 @@ primary_region = 'mar'
   memory = '8gb'
 
 [holos]
-  kind = 'onyx-preview'
+  kind = 'onyx-app'
   # The persistence layer this preview joins, e.g. onyx-layer-3f9a. The attach
   # workflow sets it, or pass --root to fly apps create.
   # root = 'onyx-layer-3f9a'

@@ -1,8 +1,8 @@
 # fly.toml for the persistence layer's RustFS, the app <layer>-rustfs of kind
-# layer-app, a member of the layer. The layer workflow deploys it from this
+# onyx-data, a member of the layer. The layer workflow deploys it from this
 # directory, before any preview:
 #
-#   fly apps create <layer>-rustfs --kind layer-app --root <layer>
+#   fly apps create <layer>-rustfs --kind onyx-data --root <layer>
 #   cd deployment/fly/layer-rustfs && fly deploy -a <layer>-rustfs --ha=false
 #
 # Its secrets come from the layer: machines-api adds the keys of the layer's
@@ -46,7 +46,7 @@ primary_region = 'mar'
   memory = '2gb'
 
 [holos]
-  kind = 'layer-app'
+  kind = 'onyx-data'
   # The layer this app joins, e.g. onyx-layer-3f9a. The layer workflow passes
   # --root to fly apps create.
   # root = 'onyx-layer-3f9a'

@@ -1,9 +1,9 @@
 # fly.toml for the persistence layer's background, the app <layer>-background
-# of kind layer-app, a member of the layer. The layer workflow deploys it from
+# of kind onyx-data, a member of the layer. The layer workflow deploys it from
 # backend/, which is the build context, after <layer>-rustfs and
 # <layer>-opensearch and before any preview:
 #
-#   fly apps create <layer>-background --kind layer-app --root <layer>
+#   fly apps create <layer>-background --kind onyx-data --root <layer>
 #   cd backend && fly deploy -a <layer>-background --ha=false \
 #     --config ../deployment/fly/fly.layer-background.toml
 #
@@ -85,7 +85,7 @@ primary_region = 'mar'
   memory = '6gb'
 
 [holos]
-  kind = 'layer-app'
+  kind = 'onyx-data'
   # The layer this app joins, e.g. onyx-layer-3f9a. The layer workflow passes
   # --root to fly apps create.
   # root = 'onyx-layer-3f9a'

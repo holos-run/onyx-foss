@@ -1,5 +1,5 @@
 # The persistence layer's OpenSearch, the app <layer>-opensearch of kind
-# layer-app: the index every preview of the layer searches, and the layer's
+# onyx-data: the index every preview of the layer searches, and the layer's
 # background writes. Read with fly.toml here; see ../README.md, The layer apps.
 #
 # A member reaches it at its set name,

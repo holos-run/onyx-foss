@@ -10,10 +10,10 @@ Holos does not build or publish the web image. See [The web image](#the-web-imag
 | File | What it is |
 | --- | --- |
 | `compose.standalone.yaml`, `fly.standalone.toml` | A preview that holds its own data (kind `onyx-standalone`). Onyx Lite on the preview's own PostgreSQL. |
-| `compose.preview.yaml`, `fly.preview.toml` | A preview that joins a persistence layer (kind `onyx-preview`). |
-| `layer-rustfs/` | The layer's RustFS, app `<layer>-rustfs` (kind `layer-app`): `compose.yaml`, `fly.toml`, and the `Dockerfile` and `nginx.conf` of its nginx. See [The layer apps](#the-layer-apps). |
-| `layer-opensearch/` | The layer's OpenSearch, app `<layer>-opensearch` (kind `layer-app`), laid out the same way. |
-| `compose.layer-background.yaml`, `fly.layer-background.toml` | The layer's Celery workers and indexing model server, app `<layer>-background` (kind `layer-app`). |
+| `compose.preview.yaml`, `fly.preview.toml` | A preview that joins a persistence layer (kind `onyx-app`). |
+| `layer-rustfs/` | The layer's RustFS, app `<layer>-rustfs` (kind `onyx-data`): `compose.yaml`, `fly.toml`, and the `Dockerfile` and `nginx.conf` of its nginx. See [The layer apps](#the-layer-apps). |
+| `layer-opensearch/` | The layer's OpenSearch, app `<layer>-opensearch` (kind `onyx-data`), laid out the same way. |
+| `compose.layer-background.yaml`, `fly.layer-background.toml` | The layer's Celery workers and indexing model server, app `<layer>-background` (kind `onyx-data`). |
 | `nginx/Dockerfile` | `ghcr.io/holos-run/onyx-nginx`: nginx with Onyx's config from `deployment/data/nginx`, rendered for upstreams on `127.0.0.1`. |
 | `model-server/Dockerfile` | `ghcr.io/holos-run/onyx-model-server`: the model server with CPU torch and the default embedding model in the image. |
 | `../../.github/workflows/holos-images.yml` | Builds the `ghcr.io/holos-run/*` images on a push to a `holos-*` branch, tagged with the branch and `sha-<long sha>`: `onyx-nginx`, `onyx-model-server`, `onyx-backend` (`backend/Dockerfile`, target `runtime`), `onyx-layer-rustfs-nginx` and `onyx-layer-opensearch-nginx` (the `Dockerfile` of `layer-rustfs/` and `layer-opensearch/`). |
@@ -50,7 +50,7 @@ once.
 `backend/compose.layer-background.yaml` are symlinks to the files here. flyctl flattens the config it reads, and then
 looks for the compose file in the current directory, `backend/`.
 
-For a preview, create the app with `--kind onyx-preview --root <layer>` and
+For a preview, create the app with `--kind onyx-app --root <layer>` and
 deploy with `fly.preview.toml`. The layer must be built first: its three apps
 deployed, `alembic upgrade head` and `setup_onyx` run once. The layer gives the
 preview its hosts and credentials; nobody sets them with `fly secrets set`. A
@@ -87,7 +87,7 @@ answers embedding requests, without authentication.
 ### gutenberg-mcp
 
 The plans of both Onyx kinds list gutenberg-mcp, an MCP server that Onyx's
-agents call. It is deferred for onyx-standalone and onyx-preview alike: it is
+agents call. It is deferred for onyx-standalone and onyx-app alike: it is
 not in either compose, and neither kind allows its egress to `gutendex.com` and
 `www.gutenberg.org`, because there is no image of it in a
 registry machines-api copies from (`ghcr.io/holos-run/*`,
@@ -151,7 +151,7 @@ kinds list the Anthropic credential.
 | `model` | - / 19 | 2 | 1 | 0 | - | 22 |
 
 `[env]` holds 14 entries in `fly.standalone.toml` and 19 in
-`fly.preview.toml`. The layer apps' kind, `layer-app`, lists the Anthropic
+`fly.preview.toml`. The layer apps' kind, `onyx-data`, lists the Anthropic
 credential too:
 
 | App | Container | `[env]` | flyctl | machines-api | Its own | Total |
@@ -220,9 +220,9 @@ password, the encryption key and the rest, or do not deploy it.
 
 ## The layer apps
 
-A persistence layer (kind `persistence-layer`, made by the layer workflow) holds
+A persistence layer (kind `onyx-root`, made by the layer workflow) holds
 one schema version's data: CloudNativePG and Valkey as pods in its namespace,
-and three apps of kind `layer-app`, each a member of the layer, made by the
+and three apps of kind `onyx-data`, each a member of the layer, made by the
 workflow as `previews-worker`. Previews join the same layer.
 
 | App | Files | Containers | Machine |
@@ -235,7 +235,7 @@ workflow as `previews-worker`. Previews join the same layer.
 `<layer>-opensearch` at their set names,
 `set-<layer>-rustfs.machines-api.svc.cluster.local` and
 `set-<layer>-opensearch.machines-api.svc.cluster.local`, port 8082, over HTTP.
-The kind `layer-app` serves its root's other members, so machines-api answers
+The kind `onyx-data` serves its root's other members, so machines-api answers
 those names, checks the member's actor JWT that the egress gateway adds, and
 forwards to port 80 of the app. Nothing outside the layer reaches them: a
 person's request to the app's own name goes through the platform's sign-in as
@@ -397,7 +397,7 @@ to each member's secrets at boot, by the member's kind. Nobody sets them with
 `fly secrets set`.
 
 - `machines-api-set-owner-secrets` goes to a member whose kind says
-  `sets.secrets: owner`: `layer-app`, the layer's own apps.
+  `sets.secrets: owner`: `onyx-data`, the layer's own apps.
 - `machines-api-set-secrets` goes to every other member, a preview among them.
   It holds the members' scoped credentials.
 
@@ -471,13 +471,13 @@ previews once its log says "The persistence layer's setup is done." A serving
 member deployed after a preview reaches that preview only at its next deploy.
 
 ```sh
-fly apps create <layer>-rustfs --kind layer-app --root <layer>
+fly apps create <layer>-rustfs --kind onyx-data --root <layer>
 (cd deployment/fly/layer-rustfs && fly deploy -a <layer>-rustfs --ha=false)
 
-fly apps create <layer>-opensearch --kind layer-app --root <layer>
+fly apps create <layer>-opensearch --kind onyx-data --root <layer>
 (cd deployment/fly/layer-opensearch && fly deploy -a <layer>-opensearch --ha=false)
 
-fly apps create <layer>-background --kind layer-app --root <layer>
+fly apps create <layer>-background --kind onyx-data --root <layer>
 (cd backend && fly deploy -a <layer>-background --ha=false \
   --config ../deployment/fly/fly.layer-background.toml)
 ```
