@@ -1,5 +1,5 @@
 # The persistence layer's background, the app <layer>-background of kind
-# layer-app: Onyx's Celery workers and beat, and the indexing model server,
+# onyx-data: Onyx's Celery workers and beat, and the indexing model server,
 # which run once for every preview of the layer. Read with
 # fly.layer-background.toml; see README.md, The layer apps.
 #

@@ -1,4 +1,4 @@
-# The persistence layer's RustFS, the app <layer>-rustfs of kind layer-app: the
+# The persistence layer's RustFS, the app <layer>-rustfs of kind onyx-data: the
 # S3 store every preview of the layer, and its background, keep Onyx's files
 # in. Read with fly.toml here; see ../README.md, The layer apps.
 #

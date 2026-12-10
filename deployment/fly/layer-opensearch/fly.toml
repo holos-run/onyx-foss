@@ -1,8 +1,8 @@
 # fly.toml for the persistence layer's OpenSearch, the app <layer>-opensearch
-# of kind layer-app, a member of the layer. The layer workflow deploys it from
+# of kind onyx-data, a member of the layer. The layer workflow deploys it from
 # this directory, after <layer>-rustfs and before any preview:
 #
-#   fly apps create <layer>-opensearch --kind layer-app --root <layer>
+#   fly apps create <layer>-opensearch --kind onyx-data --root <layer>
 #   cd deployment/fly/layer-opensearch && fly deploy -a <layer>-opensearch --ha=false
 #
 # Its secrets come from the layer: machines-api adds the keys of the layer's
@@ -51,7 +51,7 @@ primary_region = 'mar'
   memory = '5gb'
 
 [holos]
-  kind = 'layer-app'
+  kind = 'onyx-data'
   # The layer this app joins, e.g. onyx-layer-3f9a. The layer workflow passes
   # --root to fly apps create.
   # root = 'onyx-layer-3f9a'
