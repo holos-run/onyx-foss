@@ -23,11 +23,10 @@ primary_region = 'mar'
   FILE_STORE_BACKEND = 'postgres'
   CACHE_BACKEND = 'postgres'
   AUTH_BACKEND = 'postgres'
-  # PostgreSQL by TLS passthrough, which only direct TLS reaches. The api and
-  # mcp commands write POSTGRES_CA_PEM to POSTGRES_SSLROOTCERT before they start.
-  PGSSLNEGOTIATION = 'direct'
-  POSTGRES_SSLMODE = 'verify-full'
-  POSTGRES_SSLROOTCERT = '/tmp/postgres-ca.crt'
+  # PostgreSQL by TLS passthrough, which only direct TLS reaches. With no TLS
+  # setting in DATABASE_URL or POSTGRES_SSLMODE, Onyx verifies the server
+  # (verify-full) against DATABASE_CA_PEM, which it writes to a file, and
+  # starts TLS directly (sslnegotiation=direct).
   # No downloads at runtime: the tokenizers, tiktoken and litellm's cost map
   # are in the image.
   HF_HUB_OFFLINE = '1'

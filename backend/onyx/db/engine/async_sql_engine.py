@@ -15,7 +15,7 @@ from onyx.configs.app_configs import (
     POSTGRES_USE_NULL_POOL,
 )
 from onyx.db.engine.iam_auth import make_provide_iam_token_async
-from onyx.db.engine.pg_ssl import create_pg_ssl_context
+from onyx.db.engine.pg_ssl import pg_ssl_asyncpg_connect_args
 from onyx.db.engine.shard_registry import (
     EngineCreationHooks,
     ShardSpec,
@@ -73,7 +73,7 @@ def _build_async_engine(spec: ShardSpec) -> AsyncEngine:
     if app_name:
         connect_args["server_settings"] = {"application_name": app_name}
 
-    connect_args["ssl"] = create_pg_ssl_context()
+    connect_args.update(pg_ssl_asyncpg_connect_args())
 
     # Disable asyncpg's named prepared-statement cache. Cache-vs-server
     # desync produces intermittent `MissingGreenlet` /

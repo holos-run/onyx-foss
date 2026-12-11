@@ -13,9 +13,11 @@ Mutual TLS (``POSTGRES_SSLCERT`` / ``POSTGRES_SSLKEY``) presents a client
 certificate via libpq keys for psycopg2 and ``SSLContext.load_cert_chain`` for
 asyncpg.
 
-Direct TLS (``PGSSLNEGOTIATION=direct``, which both libpq 17 and asyncpg read
-from the environment) needs ALPN ``postgresql``, which the asyncpg context sets
-for ``require`` / ``verify-ca`` / ``verify-full``. The ``allow`` / ``prefer``
+Direct TLS (``sslnegotiation=direct`` in ``DATABASE_URL``, or
+``PGSSLNEGOTIATION=direct``, which both libpq 17 and asyncpg read from the
+environment) needs ALPN ``postgresql``, which the asyncpg context sets for
+``require`` / ``verify-ca`` / ``verify-full``. ``POSTGRES_SSLNEGOTIATION`` goes
+to libpq as ``sslnegotiation`` and to asyncpg as ``direct_tls``. The ``allow`` / ``prefer``
 mode strings and the IAM context carry no ALPN, so asyncpg cannot use direct TLS
 with them.
 
@@ -25,12 +27,14 @@ the explicit ``POSTGRES_SSL*`` settings only apply when IAM is off.
 
 import functools
 import ssl
+from typing import Any
 
 from onyx.configs.app_configs import (
     POSTGRES_SSLCERT,
     POSTGRES_SSLKEY,
     POSTGRES_SSLKEY_PASSWORD,
     POSTGRES_SSLMODE,
+    POSTGRES_SSLNEGOTIATION,
     POSTGRES_SSLROOTCERT,
     USE_IAM_AUTH,
 )
@@ -63,6 +67,19 @@ def pg_ssl_psycopg2_connect_args() -> dict[str, str]:
         args["sslkey"] = POSTGRES_SSLKEY
     if POSTGRES_SSLKEY_PASSWORD:
         args["sslpassword"] = POSTGRES_SSLKEY_PASSWORD
+    if POSTGRES_SSLNEGOTIATION:
+        args["sslnegotiation"] = POSTGRES_SSLNEGOTIATION
+    return args
+
+
+def pg_ssl_asyncpg_connect_args() -> dict[str, Any]:
+    """TLS ``connect_args`` for the asyncpg engine and async Alembic: ``ssl``
+    from ``create_pg_ssl_context``, and ``direct_tls`` when
+    ``POSTGRES_SSLNEGOTIATION`` is set. Without it asyncpg reads
+    PGSSLNEGOTIATION."""
+    args: dict[str, Any] = {"ssl": create_pg_ssl_context()}
+    if not USE_IAM_AUTH and POSTGRES_SSLNEGOTIATION:
+        args["direct_tls"] = POSTGRES_SSLNEGOTIATION == "direct"
     return args
 
 

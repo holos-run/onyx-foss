@@ -6,7 +6,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from alembic import context
-from onyx.db.engine.pg_ssl import create_pg_ssl_context
+from onyx.db.engine.pg_ssl import pg_ssl_asyncpg_connect_args
 from onyx.db.engine.sql_engine import build_connection_string
 from onyx.db.models import PublicBase
 
@@ -78,7 +78,7 @@ async def run_async_migrations() -> None:
     connectable = create_async_engine(
         build_connection_string(),
         poolclass=pool.NullPool,
-        connect_args={"ssl": create_pg_ssl_context()},
+        connect_args=pg_ssl_asyncpg_connect_args(),
     )
 
     async with connectable.connect() as connection:

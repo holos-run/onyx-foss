@@ -27,10 +27,10 @@ services:
       - -c
       - |
         set -eu
-        : "${POSTGRES_CA_PEM:?the layer sets POSTGRES_CA_PEM in the secrets of its members}"
-        printf '%s\n' "${POSTGRES_CA_PEM}" > "${POSTGRES_SSLROOTCERT}"
+        # Onyx writes the PostgreSQL and Valkey CAs to files itself.
+        # POSTGRES_CA_PEM is the older name of DATABASE_CA_PEM.
+        : "${DATABASE_CA_PEM:-${POSTGRES_CA_PEM:?the layer sets DATABASE_CA_PEM in the secrets of its members}}"
         : "${REDIS_CA_PEM:?the layer sets REDIS_CA_PEM in the secrets of its members}"
-        printf '%s\n' "${REDIS_CA_PEM}" > "${REDIS_SSL_CA_CERTS}"
         # The layer's member role has no privileges until the layer's
         # background grants them; wait for them (README.md, The layer's setup).
         python -m onyx.holos_layer_grant_wait
@@ -43,10 +43,10 @@ services:
       - -c
       - |
         set -eu
-        : "${POSTGRES_CA_PEM:?the layer sets POSTGRES_CA_PEM in the secrets of its members}"
-        printf '%s\n' "${POSTGRES_CA_PEM}" > "${POSTGRES_SSLROOTCERT}"
+        # Onyx writes the PostgreSQL and Valkey CAs to files itself.
+        # POSTGRES_CA_PEM is the older name of DATABASE_CA_PEM.
+        : "${DATABASE_CA_PEM:-${POSTGRES_CA_PEM:?the layer sets DATABASE_CA_PEM in the secrets of its members}}"
         : "${REDIS_CA_PEM:?the layer sets REDIS_CA_PEM in the secrets of its members}"
-        printf '%s\n' "${REDIS_CA_PEM}" > "${REDIS_SSL_CA_CERTS}"
         # The layer's member role has no privileges until the layer's
         # background grants them; wait for them (README.md, The layer's setup).
         python -m onyx.holos_layer_grant_wait
