@@ -31,6 +31,13 @@ rest at each start, after `alembic upgrade head` and setup_onyx:
 
 Each step is off when its variables are unset, and idempotent: a start puts
 each user and grant as this module says, a changed password among them.
+
+Then check_member_sign_up connects as the members' PostgreSQL role and
+creates a user, as a sign-up does, in a transaction that it always rolls
+back. If the member cannot, the setup fails, so a layer whose members cannot
+sign up stops at its build, not with a 500 in a preview. This catches, for
+example, an upstream change to the no-auth migration that the step above no
+longer matches.
 """
 
 import hashlib
@@ -47,6 +54,7 @@ from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 from Crypto.Cipher import AES
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from onyx.configs.app_configs import (
@@ -63,7 +71,9 @@ from onyx.configs.app_configs import (
 from onyx.db.holos_layer import (
     NO_AUTH_MIGRATION_FUNCTION,
     connected_as,
+    create_user_and_roll_back,
     grant_member_role,
+    member_engine,
     role_exists,
     run_no_auth_migration_as_owner,
 )
@@ -133,6 +143,35 @@ def ensure_postgres_member(db_session: Session, role: str) -> None:
         )
     grant_member_role(db_session, role)
     logger.notice("The layer's members' PostgreSQL role is granted: %s.", role)
+
+
+def _db_error(error: DBAPIError) -> str:
+    return " ".join(str(error.orig if error.orig is not None else error).split())
+
+
+def check_member_sign_up() -> None:
+    """Create a user as the members' PostgreSQL role, as a sign-up does, and
+    roll it back. Raises LayerMembersError, with the database's error, if the
+    member cannot. Off when the layer gives no members."""
+    if not configured():
+        return
+    role = HOLOS_MEMBER_POSTGRES_USER
+    password = HOLOS_MEMBER_POSTGRES_PASSWORD
+    if not (role and password):
+        raise LayerMembersError(
+            "The sign-up check needs HOLOS_MEMBER_POSTGRES_USER and "
+            "HOLOS_MEMBER_POSTGRES_PASSWORD."
+        )
+    engine = member_engine(role, password)
+    try:
+        create_user_and_roll_back(engine)
+    except DBAPIError as e:
+        raise LayerMembersError(
+            f"A member of the layer ({role}) cannot create a user: {_db_error(e)}"
+        ) from e
+    finally:
+        engine.dispose()
+    logger.notice("The layer's members can create a user: %s.", role)
 
 
 # --- RustFS -----------------------------------------------------------------

@@ -1,5 +1,6 @@
 """Tests for the steps of a Holos persistence layer's setup that the
-environment turns on: the LLM provider and the docs' web connector."""
+environment turns on: the LLM provider and the docs' web connector, and the
+order of the setup's steps."""
 
 from unittest.mock import MagicMock, patch
 
@@ -216,3 +217,47 @@ def test_half_an_llm_config_is_refused() -> None:
         pytest.raises(ValueError),
     ):
         holos_layer_setup.run_layer_setup(MagicMock())
+
+
+def test_main_checks_a_members_sign_up_after_the_members_step() -> None:
+    calls = MagicMock()
+    with (
+        patch(f"{_MOD}.SqlEngine"),
+        patch(f"{_MOD}.get_session_with_current_tenant"),
+        patch(f"{_MOD}.setup_onyx"),
+        patch(f"{_MOD}.get_default_file_store"),
+        patch(f"{_MOD}.run_layer_setup"),
+        patch(f"{_MOD}.ensure_layer_members", calls.members),
+        patch(f"{_MOD}.check_member_sign_up", calls.sign_up),
+        patch(f"{_MOD}.logger", calls.logger),
+    ):
+        holos_layer_setup.main()
+
+    assert [name for name, _, _ in calls.mock_calls] == [
+        "members",
+        "sign_up",
+        "logger.notice",
+    ]
+    assert calls.logger.notice.call_args.args[0] == (
+        "The persistence layer's setup is done."
+    )
+
+
+def test_a_failed_sign_up_check_stops_the_setup() -> None:
+    with (
+        patch(f"{_MOD}.SqlEngine"),
+        patch(f"{_MOD}.get_session_with_current_tenant"),
+        patch(f"{_MOD}.setup_onyx"),
+        patch(f"{_MOD}.get_default_file_store"),
+        patch(f"{_MOD}.run_layer_setup"),
+        patch(f"{_MOD}.ensure_layer_members"),
+        patch(
+            f"{_MOD}.check_member_sign_up",
+            side_effect=RuntimeError("A member of the layer cannot create a user"),
+        ),
+        patch(f"{_MOD}.logger") as logger,
+        pytest.raises(RuntimeError),
+    ):
+        holos_layer_setup.main()
+
+    logger.notice.assert_not_called()

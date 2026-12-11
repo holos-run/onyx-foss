@@ -1,13 +1,28 @@
 """Database operations of a Holos persistence layer's setup and watch
 (onyx.holos_layer_setup, onyx.holos_layer_members, onyx.holos_layer_watch)."""
 
-from sqlalchemy import select, text
+from urllib.parse import quote
+from uuid import uuid4
+
+from sqlalchemy import create_engine, pool, select, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from onyx.configs.constants import DocumentSource
 from onyx.connectors.credential_families import to_stored_credential_json
-from onyx.db.enums import AccessType, ConnectorCredentialPairStatus, ProcessingMode
-from onyx.db.models import Connector, ConnectorCredentialPair, Credential
+from onyx.db.engine.pg_ssl import pg_ssl_psycopg2_connect_args
+from onyx.db.engine.sql_engine import (
+    SYNC_DB_API,
+    build_connection_string,
+    psycopg2_keepalive_connect_args,
+)
+from onyx.db.enums import (
+    AccessType,
+    AccountType,
+    ConnectorCredentialPairStatus,
+    ProcessingMode,
+)
+from onyx.db.models import Connector, ConnectorCredentialPair, Credential, User
 
 
 def fetch_cc_pair_by_name(
@@ -174,6 +189,52 @@ def run_no_auth_migration_as_owner(db_session: Session) -> bool:
         db_session.execute(text(statement))
     db_session.commit()
     return True
+
+
+def member_engine(user: str, password: str) -> Engine:
+    """An engine, with no pool, that connects to the layer's PostgreSQL as
+    `user`: the host, port, database and TLS settings the app's engine uses,
+    with the member's credentials in place of the owner's."""
+    url = build_connection_string(
+        db_api=SYNC_DB_API,
+        user=quote(user, safe=""),
+        password=quote(password, safe=""),
+        app_name="holos_layer_check",
+        use_iam_auth=False,
+    )
+    return create_engine(
+        url,
+        poolclass=pool.NullPool,
+        connect_args={
+            **psycopg2_keepalive_connect_args(),
+            **pg_ssl_psycopg2_connect_args(),
+        },
+    )
+
+
+def create_user_and_roll_back(engine: Engine) -> None:
+    """Insert a user into public."user" as a sign-up does, then roll back.
+    The insert goes through the User model, as fastapi-users' does, so the
+    model's defaults and insert events and the table's triggers all run. The
+    email's domain, .invalid, cannot be a person's. Raises the database's
+    error; nothing is committed in either case."""
+    user_id = uuid4()
+    with Session(engine) as session:
+        try:
+            session.add(
+                User(
+                    id=user_id,
+                    email=f"holos-layer-check-{user_id}@invalid",
+                    hashed_password="",
+                    is_active=True,
+                    is_superuser=False,
+                    is_verified=False,
+                    account_type=AccountType.STANDARD,
+                )
+            )
+            session.flush()
+        finally:
+            session.rollback()
 
 
 def can_read_schema_revision(db_session: Session) -> bool:

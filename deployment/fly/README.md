@@ -342,7 +342,11 @@ deploys with the same values. A step is off when its variables are unset.
    DML on the `public` schema and sets the default privileges for tables the
    owner makes later, then makes the RustFS user and the OpenSearch user with
    the owner's credentials through their admin APIs. The log says "The layer's
-   members' credentials are scoped." A failure stops the setup, so the log
+   members' credentials are scoped." Then it connects as `onyx_member` and
+   creates a user, as a sign-up does, and always rolls it back. The log says
+   "The layer's members can create a user: onyx_member." If the member cannot,
+   the error says "A member of the layer (onyx_member) cannot create a user"
+   and gives the database's reason. A failure stops the setup, so the log
    never says it is done. Without the keys the step does nothing; with only
    some of them it fails.
 5. Last, the log says "The persistence layer's setup is done."
@@ -464,7 +468,9 @@ background makes it `SECURITY DEFINER` and pins its `search_path` to
 `public, pg_temp`. It also revokes `EXECUTE` on the function from `PUBLIC`,
 so a member cannot put the function on a table of its own and run it as the
 owner. The trigger on `user` still fires. After the first sign-up, the
-function is gone.
+function is gone. The setup's sign-up check fires the trigger as
+`onyx_member` and rolls back, so the layer build fails if a change of Onyx
+makes this step miss the function.
 
 A member can still change its own PostgreSQL password with `ALTER ROLE`, which
 locks out the other previews until the layer's admin sets it again. The
