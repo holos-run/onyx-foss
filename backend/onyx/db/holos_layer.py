@@ -126,6 +126,56 @@ def grant_member_role(db_session: Session, role: str) -> None:
     db_session.commit()
 
 
+# The trigger function of Onyx's migration f7ca3e2f45d9. On the first sign-up
+# it gives the no-auth placeholder user's data to the new user, makes that user
+# an admin, and drops itself and its trigger on public."user". Only the table's
+# owner may drop the trigger, and a member owns nothing.
+NO_AUTH_MIGRATION_FUNCTION = "public.migrate_no_auth_data_to_user()"
+# pg_temp last, so a member's temporary table cannot hide a table of public.
+NO_AUTH_MIGRATION_SEARCH_PATH = "public, pg_temp"
+
+
+def no_auth_migration_statements() -> list[str]:
+    """The statements, run as the function's owner, that make the function run
+    with its owner's rights. The function finds its trigger's schema with
+    current_schema(), which the pinned search_path makes public. No role but
+    the owner may execute it: CREATE TRIGGER checks EXECUTE, so a member
+    cannot put the function on a table of its own, such as a temporary one,
+    and run it as the owner. The trigger on public."user" still fires, since
+    PostgreSQL checks EXECUTE only when it creates a trigger."""
+    return [
+        f"ALTER FUNCTION {NO_AUTH_MIGRATION_FUNCTION} "
+        f"SECURITY DEFINER SET search_path = {NO_AUTH_MIGRATION_SEARCH_PATH}",
+        f"REVOKE EXECUTE ON FUNCTION {NO_AUTH_MIGRATION_FUNCTION} FROM PUBLIC",
+    ]
+
+
+def run_no_auth_migration_as_owner(db_session: Session) -> bool:
+    """Run no_auth_migration_statements as the session's user, the owner, if
+    the function exists and they have not all taken effect. The function drops
+    itself after the first sign-up. Returns whether it changed the function."""
+    row = db_session.execute(
+        text(
+            "SELECT prosecdef, proconfig, "
+            "has_function_privilege('public', oid, 'EXECUTE') AS public_execute "
+            "FROM pg_proc WHERE oid = to_regprocedure(:f)"
+        ),
+        {"f": NO_AUTH_MIGRATION_FUNCTION},
+    ).first()
+    if row is None:
+        return False
+    if (
+        row.prosecdef
+        and row.proconfig == [f"search_path={NO_AUTH_MIGRATION_SEARCH_PATH}"]
+        and not row.public_execute
+    ):
+        return False
+    for statement in no_auth_migration_statements():
+        db_session.execute(text(statement))
+    db_session.commit()
+    return True
+
+
 def can_read_schema_revision(db_session: Session) -> bool:
     """Whether the session's user may read public.alembic_version. A layer's
     owner always may; its member role may once the background has run

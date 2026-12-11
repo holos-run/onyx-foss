@@ -15,7 +15,11 @@ rest at each start, after `alembic upgrade head` and setup_onyx:
 - PostgreSQL: DML on Onyx's tables and sequences in the public schema, also
   for those a later migration makes, and no DDL: no CREATE on the schema, and
   no TRUNCATE, REFERENCES or TRIGGER on a table, which only the owner holds.
-  alembic_version is read only.
+  alembic_version is read only. One function runs with the owner's rights:
+  the trigger function of Onyx's no-auth migration. The first sign-up runs it,
+  and it drops itself and its trigger on public."user", which only the owner
+  may do. With the member's rights, that sign-up fails. Only the owner may
+  execute the function, so a member cannot put it on a table of its own.
 - RustFS: a user whose one policy allows the objects of Onyx's bucket and
   nothing else, and denies every admin and STS action, so it cannot change
   its own key or mint another.
@@ -56,7 +60,13 @@ from onyx.configs.app_configs import (
     S3_ENDPOINT_URL,
     S3_FILE_STORE_BUCKET_NAME,
 )
-from onyx.db.holos_layer import connected_as, grant_member_role, role_exists
+from onyx.db.holos_layer import (
+    NO_AUTH_MIGRATION_FUNCTION,
+    connected_as,
+    grant_member_role,
+    role_exists,
+    run_no_auth_migration_as_owner,
+)
 from onyx.utils.logger import setup_logger
 
 logger = setup_logger()
@@ -99,7 +109,9 @@ class LayerMembersError(RuntimeError):
 
 
 def ensure_postgres_member(db_session: Session, role: str) -> None:
-    """Grant `role`, which the platform makes, DML on Onyx's tables."""
+    """Grant `role`, which the platform makes, DML on Onyx's tables, and make
+    the no-auth migration's trigger function run with the owner's rights, so
+    that a member's first sign-up completes."""
     deadline = time.monotonic() + ROLE_WAIT_SECONDS
     while not role_exists(db_session, role):
         if time.monotonic() > deadline:
@@ -111,6 +123,13 @@ def ensure_postgres_member(db_session: Session, role: str) -> None:
     if connected_as(db_session, role):
         raise LayerMembersError(
             "The background connects as the members' role; it needs the owner's."
+        )
+    # Before the grants: a preview waits for them (onyx.holos_layer_grant_wait),
+    # so none starts while the function still runs with the member's rights.
+    if run_no_auth_migration_as_owner(db_session):
+        logger.notice(
+            "The no-auth migration runs with the owner's rights: %s.",
+            NO_AUTH_MIGRATION_FUNCTION,
         )
     grant_member_role(db_session, role)
     logger.notice("The layer's members' PostgreSQL role is granted: %s.", role)
