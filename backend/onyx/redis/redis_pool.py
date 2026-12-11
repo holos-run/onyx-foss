@@ -41,6 +41,7 @@ from onyx.configs.app_configs import (
     REDIS_SSL_CERTFILE,
     REDIS_SSL_CHECK_HOSTNAME,
     REDIS_SSL_KEYFILE,
+    REDIS_USERNAME,
     USE_REDIS_IAM_AUTH,
 )
 from onyx.configs.constants import (
@@ -118,6 +119,7 @@ def _sentinel_connection_kwargs() -> tuple[dict[str, Any], dict[str, Any]]:
     TLS (when enabled), socket deadlines, and the relevant auth apply to both.
     """
     connection_kwargs: dict[str, Any] = {
+        "username": REDIS_USERNAME,
         "password": REDIS_PASSWORD or None,
         "socket_keepalive": True,
         "socket_keepalive_options": REDIS_SOCKET_KEEPALIVE_OPTIONS,
@@ -205,6 +207,7 @@ class RedisPool:
         port: int = REDIS_PORT,
         db: int = REDIS_DB_NUMBER,
         password: str = REDIS_PASSWORD,
+        username: str | None = REDIS_USERNAME,
         max_connections: int = REDIS_POOL_MAX_CONNECTIONS,
         ssl_ca_certs: str | None = REDIS_SSL_CA_CERTS,
         ssl_cert_reqs: str = REDIS_SSL_CERT_REQS,
@@ -280,6 +283,7 @@ class RedisPool:
                 host=host,
                 port=port,
                 db=db,
+                username=username,
                 password=password,
                 max_connections=max_connections,
                 timeout=operation_timeout,
@@ -299,6 +303,7 @@ class RedisPool:
             host=host,
             port=port,
             db=db,
+            username=username,
             password=password,
             max_connections=max_connections,
             timeout=operation_timeout,
@@ -470,6 +475,7 @@ def _build_async_redis_connection() -> aioredis.Redis:
         "host": REDIS_HOST,
         "port": REDIS_PORT,
         "db": REDIS_DB_NUMBER,
+        "username": REDIS_USERNAME,
         "password": REDIS_PASSWORD,
         "max_connections": REDIS_POOL_MAX_CONNECTIONS,
         "health_check_interval": REDIS_HEALTH_CHECK_INTERVAL,

@@ -7,6 +7,7 @@ import os
 import ssl
 import stat
 import tempfile
+import urllib.parse
 from collections.abc import Generator
 from pathlib import Path
 from types import ModuleType
@@ -176,10 +177,44 @@ def test_postgres_url_keeps_explicit_tls_and_lists_other_params() -> None:
         "postgresql://u:p@h/d?sslnegotiation=bogus",
     ],
 )
-def test_postgres_url_rejects_bad_urls_without_the_password(bad: str) -> None:
-    with pytest.raises(ValueError) as exc_info:
+def test_postgres_url_rejects_bad_urls(bad: str) -> None:
+    with pytest.raises(ValueError):
         parse_postgres_url(bad)
-    assert "p@h" not in str(exc_info.value)
+
+
+_SECRET = "S3cr3tPw"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        # An unencoded / ends the host part, and the password becomes the port.
+        f"postgresql://u:{_SECRET}/x",
+        f"postgres://u:{_SECRET}/x@h:5432/d",
+        f"postgresql://u:{_SECRET}#x@h/d",
+        f"postgresql://u:12?{_SECRET}@h/d",
+        f"postgresql://u:[{_SECRET}@h/d",
+        f"postgresql://u:p@h/d?sslnegotiation={_SECRET}",
+        f"{_SECRET}:x@h/d",
+        f"rediss://:{_SECRET}/x",
+        f"rediss://:a?{_SECRET}@h",
+        f"redis://:p@h?ssl_check_hostname={_SECRET}",
+    ],
+)
+def test_url_errors_do_not_hold_the_password(bad: str) -> None:
+    parse = parse_redis_url if bad.startswith("redis") else parse_postgres_url
+    with pytest.raises(ValueError) as exc_info:
+        parse(bad)
+    exc = exc_info.value
+    assert _SECRET not in str(exc)
+    assert _SECRET not in repr(exc)
+    assert exc.__cause__ is None
+    assert exc.__context__ is None
+
+
+def test_ignored_params_hide_names_that_are_not_identifiers() -> None:
+    url = parse_postgres_url("postgresql://u:p@h/d?application_name=x&a%2Fb=1")
+    assert url.ignored_params == ("application_name", "1 other")
 
 
 # --- parse_redis_url ---------------------------------------------------------
@@ -412,7 +447,8 @@ def test_layer_split_settings_with_the_old_ca_name(
     assert Path(ca_certs).parent == ca_dir
     assert celery_base.broker_url == (
         "rediss://:rpw@valkey.ns.svc.cluster.local:6379/15"
-        f"?ssl_cert_reqs=required&ssl_check_hostname=true&ssl_ca_certs={ca_certs}"
+        "?ssl_cert_reqs=required&ssl_check_hostname=true"
+        f"&ssl_ca_certs={urllib.parse.quote(ca_certs, safe='')}"
     )
 
 
@@ -490,3 +526,72 @@ def test_redis_url_tls_options_are_honoured(
     app_configs, _, _ = _reload_all()
     assert app_configs.REDIS_SSL_CERT_REQS == "optional"
     assert app_configs.REDIS_SSL_CHECK_HOSTNAME is False
+
+
+def test_redis_url_user_reaches_redis_and_celery(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("REDIS_URL", f"redis://us%40er:{_ESCAPED_PASSWORD}@cache:6379")
+    app_configs, _, celery_base = _reload_all()
+    assert app_configs.REDIS_USERNAME == "us@er"
+    assert (
+        celery_base.broker_url == f"redis://us%40er:{_ESCAPED_PASSWORD}@cache:6379/15"
+    )
+
+    from onyx.redis.redis_pool import RedisPool
+
+    pool = RedisPool.create_pool(
+        username=app_configs.REDIS_USERNAME, password=app_configs.REDIS_PASSWORD
+    )
+    assert pool.connection_kwargs["username"] == "us@er"
+    assert pool.connection_kwargs["password"] == "p/w="
+
+
+def test_redis_url_default_user_sends_only_the_password(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("REDIS_URL", "redis://default:pw@cache")
+    app_configs, _, celery_base = _reload_all()
+    assert app_configs.REDIS_USERNAME is None
+    assert celery_base.broker_url == "redis://:pw@cache:6379/15"
+
+
+def test_celery_url_quotes_tls_values_from_the_redis_url(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv(
+        "REDIS_URL", "rediss://:pw@cache?ssl_ca_certs=%2Fca%20dir%2Fa%26b%3Dc.pem"
+    )
+    app_configs, _, celery_base = _reload_all()
+    assert app_configs.REDIS_SSL_CA_CERTS == "/ca dir/a&b=c.pem"
+    query = urllib.parse.urlsplit(celery_base.broker_url).query
+    assert dict(urllib.parse.parse_qsl(query))["ssl_ca_certs"] == "/ca dir/a&b=c.pem"
+
+
+@pytest.mark.parametrize("db", ["14", "15"])
+def test_redis_url_db_of_celery_warns(
+    clean_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, db: str
+) -> None:
+    clean_env.setenv("REDIS_URL", f"redis://cache/{db}")
+    app_configs, _, _ = _reload_all()
+    assert app_configs.REDIS_DB_NUMBER == int(db)
+    assert "which Celery also uses" in caplog.text
+
+
+@pytest.mark.usefixtures("ca_dir")
+def test_verify_mode_without_negotiation_warns(
+    clean_env: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    database_ca: str,
+) -> None:
+    clean_env.setenv("DATABASE_URL", "postgresql://u:p@h/d?sslmode=verify-full")
+    clean_env.setenv("DATABASE_CA_PEM", database_ca)
+    app_configs, _, _ = _reload_all()
+    assert app_configs.POSTGRES_SSLNEGOTIATION is None
+    assert "sslnegotiation=direct" in caplog.text
+    assert caplog.text.count("TLS passthrough") == 1
+
+
+def test_ca_file_name_holds_the_uid(tmp_path: Path, database_ca: str) -> None:
+    path = write_ca_file(database_ca, "database", str(tmp_path))
+    assert Path(path).name.startswith(f"onyx-database-ca-{os.getuid()}-")

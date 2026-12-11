@@ -906,6 +906,22 @@ POSTGRES_SSLKEY_PASSWORD: str | None = _optional_setting(
 POSTGRES_SSLNEGOTIATION: str | None = (
     _DATABASE_URL.sslnegotiation if _DATABASE_URL else None
 ) or ("direct" if _POSTGRES_TLS_FROM_CA_PEM else None)
+if (
+    not USE_IAM_AUTH
+    and _DATABASE_URL
+    and _DATABASE_URL.sslmode in ("verify-ca", "verify-full")
+    and not _DATABASE_URL.sslnegotiation
+    and DATABASE_CA_PEM
+    and not os.environ.get("PGSSLNEGOTIATION")
+):
+    # Used as given, but a TLS passthrough gateway, such as the one in front
+    # of a platform's managed PostgreSQL, refuses this.
+    logger.warning(
+        "DATABASE_URL sets sslmode=%s without sslnegotiation, so the drivers "
+        "ask the server for TLS on a plain connection. A TLS passthrough "
+        "gateway refuses that; add sslnegotiation=direct to reach one.",
+        _DATABASE_URL.sslmode,
+    )
 
 _VALID_POSTGRES_SSLMODES = frozenset(
     {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
@@ -1012,11 +1028,6 @@ if _REDIS_URL and _REDIS_URL.ignored_params:
         "REDIS_URL has query parameters that Onyx does not use: %s",
         ", ".join(_REDIS_URL.ignored_params),
     )
-if _REDIS_URL and _REDIS_URL.username not in (None, "default"):
-    logger.warning(
-        "REDIS_URL names a user; Onyx sends only the password, so Redis "
-        "authenticates it as the default user."
-    )
 # The CA certificate of the Redis server, PEM. With TLS on and no other CA or
 # verification setting, Onyx verifies the server and its host name against it.
 REDIS_CA_PEM = os.environ.get("REDIS_CA_PEM") or None
@@ -1041,6 +1052,11 @@ REDIS_PORT = int(
 )
 REDIS_PASSWORD = _setting(
     _REDIS_URL.password if _REDIS_URL else None, os.environ.get("REDIS_PASSWORD"), ""
+)
+# The user of a REDIS_URL. None, as for `default`, sends only the password, so
+# Redis authenticates the default user.
+REDIS_USERNAME: str | None = (
+    _REDIS_URL.username if _REDIS_URL and _REDIS_URL.username != "default" else None
 )
 
 # this assumes that other redis settings remain the same as the primary
@@ -1152,6 +1168,20 @@ REDIS_DB_NUMBER_CELERY_RESULT_BACKEND = int(
     os.environ.get("REDIS_DB_NUMBER_CELERY_RESULT_BACKEND", 14)
 )
 REDIS_DB_NUMBER_CELERY = int(os.environ.get("REDIS_DB_NUMBER_CELERY", 15))  # broker
+if (
+    _REDIS_URL
+    and _REDIS_URL.db is not None
+    and REDIS_DB_NUMBER
+    in (REDIS_DB_NUMBER_CELERY, REDIS_DB_NUMBER_CELERY_RESULT_BACKEND)
+):
+    logger.warning(
+        "REDIS_URL selects database %d, which Celery also uses as its broker "
+        "(REDIS_DB_NUMBER_CELERY=%d) or result backend "
+        "(REDIS_DB_NUMBER_CELERY_RESULT_BACKEND=%d).",
+        REDIS_DB_NUMBER,
+        REDIS_DB_NUMBER_CELERY,
+        REDIS_DB_NUMBER_CELERY_RESULT_BACKEND,
+    )
 
 # will propagate to both our redis client as well as celery's redis client
 REDIS_HEALTH_CHECK_INTERVAL = int(os.environ.get("REDIS_HEALTH_CHECK_INTERVAL", 60))

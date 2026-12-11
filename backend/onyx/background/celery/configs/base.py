@@ -22,6 +22,7 @@ from onyx.configs.app_configs import (
     REDIS_SSL_CERTFILE,
     REDIS_SSL_CHECK_HOSTNAME,
     REDIS_SSL_KEYFILE,
+    REDIS_USERNAME,
     USE_REDIS_IAM_AUTH,
 )
 from onyx.configs.constants import (
@@ -34,8 +35,13 @@ from onyx.configs.constants import (
 CELERY_SEPARATOR = ":"
 
 CELERY_PASSWORD_PART = ""
-if REDIS_PASSWORD:
-    CELERY_PASSWORD_PART = ":" + urllib.parse.quote(REDIS_PASSWORD, safe="") + "@"
+if REDIS_USERNAME or REDIS_PASSWORD:
+    CELERY_PASSWORD_PART = (
+        urllib.parse.quote(REDIS_USERNAME or "", safe="")
+        + ":"
+        + urllib.parse.quote(REDIS_PASSWORD, safe="")
+        + "@"
+    )
 
 REDIS_SCHEME = "redis"
 
@@ -43,16 +49,19 @@ REDIS_SCHEME = "redis"
 SSL_QUERY_PARAMS = ""
 if REDIS_SSL and not USE_REDIS_IAM_AUTH:
     REDIS_SCHEME = "rediss"
+    # Percent-encode the values (like REDIS_PASSWORD above), which can come
+    # from a decoded REDIS_URL, so URL-special characters can't corrupt the
+    # query string.
     SSL_QUERY_PARAMS = (
-        f"?ssl_cert_reqs={REDIS_SSL_CERT_REQS}"
+        f"?ssl_cert_reqs={urllib.parse.quote(REDIS_SSL_CERT_REQS, safe='')}"
         f"&ssl_check_hostname={str(REDIS_SSL_CHECK_HOSTNAME).lower()}"
     )
     if REDIS_SSL_CA_CERTS:
-        SSL_QUERY_PARAMS += f"&ssl_ca_certs={REDIS_SSL_CA_CERTS}"
+        SSL_QUERY_PARAMS += (
+            f"&ssl_ca_certs={urllib.parse.quote(REDIS_SSL_CA_CERTS, safe='')}"
+        )
     # Client certificate for mutual TLS — the broker URL is how the Celery
-    # workers get their Redis SSL config, so they need this too. Percent-encode
-    # the paths (like REDIS_PASSWORD above) so URL-special characters in a path
-    # can't corrupt the query string.
+    # workers get their Redis SSL config, so they need this too.
     if REDIS_SSL_CERTFILE and REDIS_SSL_KEYFILE:
         SSL_QUERY_PARAMS += (
             f"&ssl_certfile={urllib.parse.quote(REDIS_SSL_CERTFILE, safe='')}"

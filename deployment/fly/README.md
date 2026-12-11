@@ -205,12 +205,16 @@ password, the encryption key and the rest, or do not deploy it.
   verifying mode with no `sslrootcert`, as in the URL of `fly mpg attach`,
   also uses that CA. libpq 17 (psycopg2-binary 2.9.11) gets `sslnegotiation`,
   and asyncpg gets `direct_tls` and an SSLContext with ALPN `postgresql`,
-  which PostgreSQL 17 and later need for direct TLS.
+  which PostgreSQL 17 and later need for direct TLS. A URL with a verifying
+  `sslmode` and no `sslnegotiation` is used as given, and Onyx logs a warning:
+  a TLS passthrough gateway refuses it.
 - **Valkey** by TLS passthrough. `REDIS_URL`, when set, gives the host,
-  port, password and database number, and `rediss://` turns on TLS; a part
-  it does not give comes from `REDIS_*`. With TLS on and `REDIS_CA_PEM` set,
+  port, user, password and database number, and `rediss://` turns on TLS; a
+  part it does not give comes from `REDIS_*`. Onyx sends a user other than
+  `default`; for `default` it sends only the password. Onyx logs a warning
+  when the URL's database is one that Celery uses (14 or 15). With TLS on and `REDIS_CA_PEM` set,
   Onyx verifies the server and its host name against that CA, written to a
-  file, unless `REDIS_SSL_CERT_REQS`, `REDIS_SSL_CA_CERTS` or
+  file named for the process's uid, unless `REDIS_SSL_CERT_REQS`, `REDIS_SSL_CA_CERTS` or
   `REDIS_SSL_CHECK_HOSTNAME` (or the same option in the URL) says otherwise.
   Without a URL, `REDIS_CA_PEM` alone turns on TLS. Onyx's redis pool and
   Celery's broker and result backend get these settings. Only `api` and
@@ -435,7 +439,10 @@ to each member's secrets at boot, by the member's kind. Nobody sets them with
 Every layer app gets all of the owner set secrets, as every container of a
 Machine gets all of its app's secrets. The background makes the members' users
 from the `HOLOS_MEMBER_*` keys, then runs its Celery workers as those users
-([The layer's setup](#the-layers-setup)).
+([The layer's setup](#the-layers-setup)). It does that by setting
+`POSTGRES_USER` and `POSTGRES_PASSWORD`, which the user and password of a
+`DATABASE_URL` would override, so it refuses to start when both
+`DATABASE_URL` and `HOLOS_MEMBER_POSTGRES_USER` are set.
 
 **What a member can do.** The previews of a layer share its data by design, so
 a member can still read and change all of it: other previews' uploads and
@@ -465,8 +472,8 @@ chats, and the documents in the indexes. It cannot change the layer itself:
   its own password through the security API, and
   `plugins.security.restapi.endpoints_disabled` does not stop that on the
   pinned image.
-- Valkey: Onyx sends no user name, so every member uses Valkey's `default`
-  user. Its ACL refuses `@admin` commands, `FLUSHALL`, `FLUSHDB`, `SWAPDB`,
+- Valkey: the layer gives no user name, so every member uses Valkey's
+  `default` user. Its ACL refuses `@admin` commands, `FLUSHALL`, `FLUSHDB`, `SWAPDB`,
   `KEYS`, `RESTORE`, `MIGRATE`, and `SCRIPT` and `FUNCTION` `FLUSH`, `KILL`,
   `DELETE` and `RESTORE`. Valkey checks every `DUMP` payload it reads
   (`sanitize-dump-payload yes`).

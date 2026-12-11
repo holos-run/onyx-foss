@@ -12,6 +12,7 @@ import time. Its errors never include the URL, which holds a password.
 
 import hashlib
 import os
+import re
 import stat
 import tempfile
 import urllib.parse
@@ -36,6 +37,7 @@ VALID_POSTGRES_SSLNEGOTIATIONS = frozenset({"postgres", "direct"})
 REDIS_URL_TLS_PARAMS = ("ssl_cert_reqs", "ssl_ca_certs", "ssl_check_hostname")
 
 _PEM_CERTIFICATE_HEADER = "-----BEGIN CERTIFICATE-----"
+_PARAM_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
 
 class PostgresURL(BaseModel):
@@ -78,18 +80,47 @@ class RedisURL(BaseModel):
 
 
 def _split(url: str, name: str, schemes: frozenset[str]) -> urllib.parse.SplitResult:
-    parts = urllib.parse.urlsplit(url.strip())
+    # Errors are raised outside the except blocks, so no exception that holds
+    # a part of the URL is chained to them as __context__.
+    try:
+        parts: urllib.parse.SplitResult | None = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        parts = None
+    if parts is None:
+        raise ValueError(f"{name} is not a URL that Onyx can read.")
     if parts.scheme.lower() not in schemes:
         raise ValueError(
-            f"{name} must start with one of {sorted(s + '://' for s in schemes)}; "
-            f"got scheme {parts.scheme!r}."
+            f"{name} must start with one of {sorted(s + '://' for s in schemes)}."
+        )
+    if "@" in parts.path + parts.query + parts.fragment:
+        # The user or password holds an unencoded / ? or #, which ended the
+        # host part early. A message about the rest would show a part of it.
+        raise ValueError(
+            f"{name} has an @ after its host. Percent-encode the characters "
+            "/ ? # @ : in the user and password."
         )
     try:
         # Reading the port validates it.
         _ = parts.port
+        port_ok = True
     except ValueError:
-        raise ValueError(f"{name} has a port that is not a number from 0 to 65535.")
+        port_ok = False
+    if not port_ok:
+        raise ValueError(
+            f"{name} has a port that is not a number from 0 to 65535. "
+            "Percent-encode the characters / ? # @ : in the user and password."
+        )
     return parts
+
+
+def _ignored(query: dict[str, str]) -> tuple[str, ...]:
+    """The names of query parameters that Onyx does not read, for a log line.
+    A name that is not a plain identifier is not shown."""
+    names = sorted(query)
+    shown = [n for n in names if _PARAM_NAME.fullmatch(n)]
+    if len(shown) < len(names):
+        shown.append(f"{len(names) - len(shown)} other")
+    return tuple(shown)
 
 
 def _query(parts: urllib.parse.SplitResult) -> dict[str, str]:
@@ -118,8 +149,8 @@ def parse_postgres_url(url: str) -> PostgresURL:
         and sslnegotiation not in VALID_POSTGRES_SSLNEGOTIATIONS
     ):
         raise ValueError(
-            f"DATABASE_URL has sslnegotiation={sslnegotiation!r}; it must be one "
-            f"of {sorted(VALID_POSTGRES_SSLNEGOTIATIONS)}."
+            "DATABASE_URL has an sslnegotiation that is not one of "
+            f"{sorted(VALID_POSTGRES_SSLNEGOTIATIONS)}."
         )
     database = _decode(parts.path.lstrip("/")) or None
     return PostgresURL(
@@ -134,7 +165,7 @@ def parse_postgres_url(url: str) -> PostgresURL:
         sslcert=tls["sslcert"],
         sslkey=tls["sslkey"],
         sslpassword=tls["sslpassword"],
-        ignored_params=tuple(sorted(query)),
+        ignored_params=_ignored(query),
     )
 
 
@@ -144,7 +175,7 @@ def _parse_bool(name: str, value: str) -> bool:
         return True
     if lowered in ("false", "0", "no", "off"):
         return False
-    raise ValueError(f"REDIS_URL has {name}={value!r}; it must be true or false.")
+    raise ValueError(f"REDIS_URL has a {name} that is not true or false.")
 
 
 def parse_redis_url(url: str) -> RedisURL:
@@ -181,7 +212,7 @@ def parse_redis_url(url: str) -> RedisURL:
             if check_hostname is not None
             else None
         ),
-        ignored_params=tuple(sorted(query)),
+        ignored_params=_ignored(query),
     )
 
 
@@ -204,8 +235,9 @@ def _is_our_file(path: str, content: bytes) -> bool:
 def write_ca_file(pem: str, name: str, directory: str | None = None) -> str:
     """Write the CA certificates in ``pem`` to a file, and return its path.
 
-    The file name holds a hash of the content, so every process of a container
-    that reads the same PEM uses one file. A file that already holds it, as
+    The file name holds this process's uid and a hash of the content, so every
+    process of a user that reads the same PEM uses one file, and users that
+    share a directory such as /tmp do not use each other's files. A file that already holds it, as
     this user's own file with mode 0600, is used as it is. Otherwise the file
     is written to a new temporary file of mode 0600 and renamed into place, so
     no process reads a partial file.
@@ -216,7 +248,7 @@ def write_ca_file(pem: str, name: str, directory: str | None = None) -> str:
     content = (text + "\n").encode()
     digest = hashlib.sha256(content).hexdigest()[:16]
     directory = directory or tempfile.gettempdir()
-    path = os.path.join(directory, f"onyx-{name}-ca-{digest}.pem")
+    path = os.path.join(directory, f"onyx-{name}-ca-{os.getuid()}-{digest}.pem")
     if _is_our_file(path, content):
         return path
     fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=f".onyx-{name}-ca-")

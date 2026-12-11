@@ -25,7 +25,10 @@ services:
         set -eu
         # Onyx writes the PostgreSQL CA to a file itself. POSTGRES_CA_PEM is
         # its older name.
-        : "${DATABASE_CA_PEM:-${POSTGRES_CA_PEM:?the app needs the PostgreSQL CA in DATABASE_CA_PEM}}"
+        if [ -z "${DATABASE_CA_PEM:-}${POSTGRES_CA_PEM:-}" ]; then
+          echo "DATABASE_CA_PEM is not set (nor POSTGRES_CA_PEM): set the PostgreSQL CA with fly secrets set DATABASE_CA_PEM=..." >&2
+          exit 1
+        fi
         alembic upgrade head
         exec uvicorn onyx.main:app --host 127.0.0.1 --port 8080
 
@@ -38,7 +41,10 @@ services:
         set -eu
         # Onyx writes the PostgreSQL CA to a file itself. POSTGRES_CA_PEM is
         # its older name.
-        : "${DATABASE_CA_PEM:-${POSTGRES_CA_PEM:?the app needs the PostgreSQL CA in DATABASE_CA_PEM}}"
+        if [ -z "${DATABASE_CA_PEM:-}${POSTGRES_CA_PEM:-}" ]; then
+          echo "DATABASE_CA_PEM is not set (nor POSTGRES_CA_PEM): set the PostgreSQL CA with fly secrets set DATABASE_CA_PEM=..." >&2
+          exit 1
+        fi
         exec python -m onyx.mcp_server_main
     environment:
       MCP_SERVER_ENABLED: "true"
