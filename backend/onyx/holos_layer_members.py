@@ -18,7 +18,8 @@ rest at each start, after `alembic upgrade head` and setup_onyx:
   alembic_version is read only. One function runs with the owner's rights:
   the trigger function of Onyx's no-auth migration. The first sign-up runs it,
   and it drops itself and its trigger on public."user", which only the owner
-  may do. With the member's rights, that sign-up fails.
+  may do. With the member's rights, that sign-up fails. Only the owner may
+  execute the function, so a member cannot put it on a table of its own.
 - RustFS: a user whose one policy allows the objects of Onyx's bucket and
   nothing else, and denies every admin and STS action, so it cannot change
   its own key or mint another.
@@ -123,13 +124,15 @@ def ensure_postgres_member(db_session: Session, role: str) -> None:
         raise LayerMembersError(
             "The background connects as the members' role; it needs the owner's."
         )
-    grant_member_role(db_session, role)
-    logger.notice("The layer's members' PostgreSQL role is granted: %s.", role)
+    # Before the grants: a preview waits for them (onyx.holos_layer_grant_wait),
+    # so none starts while the function still runs with the member's rights.
     if run_no_auth_migration_as_owner(db_session):
         logger.notice(
             "The no-auth migration runs with the owner's rights: %s.",
             NO_AUTH_MIGRATION_FUNCTION,
         )
+    grant_member_role(db_session, role)
+    logger.notice("The layer's members' PostgreSQL role is granted: %s.", role)
 
 
 # --- RustFS -----------------------------------------------------------------

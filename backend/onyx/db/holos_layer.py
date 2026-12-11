@@ -135,34 +135,43 @@ NO_AUTH_MIGRATION_FUNCTION = "public.migrate_no_auth_data_to_user()"
 NO_AUTH_MIGRATION_SEARCH_PATH = "public, pg_temp"
 
 
-def no_auth_migration_statement() -> str:
-    """The statement, run as the function's owner, that makes the function run
+def no_auth_migration_statements() -> list[str]:
+    """The statements, run as the function's owner, that make the function run
     with its owner's rights. The function finds its trigger's schema with
-    current_schema(), which the pinned search_path makes public."""
-    return (
+    current_schema(), which the pinned search_path makes public. No role but
+    the owner may execute it: CREATE TRIGGER checks EXECUTE, so a member
+    cannot put the function on a table of its own, such as a temporary one,
+    and run it as the owner. The trigger on public."user" still fires, since
+    PostgreSQL checks EXECUTE only when it creates a trigger."""
+    return [
         f"ALTER FUNCTION {NO_AUTH_MIGRATION_FUNCTION} "
-        f"SECURITY DEFINER SET search_path = {NO_AUTH_MIGRATION_SEARCH_PATH}"
-    )
+        f"SECURITY DEFINER SET search_path = {NO_AUTH_MIGRATION_SEARCH_PATH}",
+        f"REVOKE EXECUTE ON FUNCTION {NO_AUTH_MIGRATION_FUNCTION} FROM PUBLIC",
+    ]
 
 
 def run_no_auth_migration_as_owner(db_session: Session) -> bool:
-    """Run no_auth_migration_statement as the session's user, the owner, if the
-    function exists and does not already run with its owner's rights. The
-    function drops itself after the first sign-up. Returns whether it changed
-    the function."""
+    """Run no_auth_migration_statements as the session's user, the owner, if
+    the function exists and they have not all taken effect. The function drops
+    itself after the first sign-up. Returns whether it changed the function."""
     row = db_session.execute(
         text(
-            "SELECT prosecdef, proconfig FROM pg_proc WHERE oid = to_regprocedure(:f)"
+            "SELECT prosecdef, proconfig, "
+            "has_function_privilege('public', oid, 'EXECUTE') AS public_execute "
+            "FROM pg_proc WHERE oid = to_regprocedure(:f)"
         ),
         {"f": NO_AUTH_MIGRATION_FUNCTION},
     ).first()
     if row is None:
         return False
-    if row.prosecdef and row.proconfig == [
-        f"search_path={NO_AUTH_MIGRATION_SEARCH_PATH}"
-    ]:
+    if (
+        row.prosecdef
+        and row.proconfig == [f"search_path={NO_AUTH_MIGRATION_SEARCH_PATH}"]
+        and not row.public_execute
+    ):
         return False
-    db_session.execute(text(no_auth_migration_statement()))
+    for statement in no_auth_migration_statements():
+        db_session.execute(text(statement))
     db_session.commit()
     return True
 
