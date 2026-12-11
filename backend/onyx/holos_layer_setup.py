@@ -21,7 +21,7 @@ they are unset:
 
 Last, onyx.holos_layer_members makes the users with credentials scoped to the
 layer's data that the layer gives its previews, when the layer sets the
-HOLOS_MEMBER_* secrets.
+HOLOS_MEMBER_* secrets, and then checks that a member can create a user.
 
 Everything here is idempotent, so running it at each start of the background
 is safe. The layer workflow matches the log lines verbatim.
@@ -56,7 +56,7 @@ from onyx.db.llm import (
     upsert_llm_provider,
 )
 from onyx.file_store.file_store import get_default_file_store
-from onyx.holos_layer_members import ensure_layer_members
+from onyx.holos_layer_members import check_member_sign_up, ensure_layer_members
 from onyx.llm.constants import AUTO_UPDATE_PROVIDERS
 from onyx.llm.well_known_providers.llm_provider_options import (
     fetch_latest_models_for_provider,
@@ -271,6 +271,8 @@ def main() -> None:
     # (onyx.holos_layer_members). Off when the layer gives none.
     with get_session_with_current_tenant() as db_session:
         ensure_layer_members(db_session)
+    # A member's sign-up, rolled back: if it fails, the layer build stops here.
+    check_member_sign_up()
     # Last: the layer workflow deploys previews once it sees this line.
     logger.notice("The persistence layer's setup is done.")
 

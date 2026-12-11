@@ -1,14 +1,18 @@
 """Tests for the PostgreSQL step of a Holos persistence layer's members: the
 no-auth migration's trigger function runs with the owner's rights while it
-exists."""
+exists, and a member's sign-up is checked and rolled back."""
 
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from psycopg2.errors import LockNotAvailable
+from sqlalchemy import pool
+from sqlalchemy.exc import DBAPIError
 
 from onyx import holos_layer_members
 from onyx.db import holos_layer
+from onyx.db.models import User
 
 _MOD = "onyx.holos_layer_members"
 _ROLE = "onyx_member"
@@ -140,3 +144,207 @@ def test_postgres_member_step_logs_nothing_when_unchanged() -> None:
 
     as_owner.assert_called_once_with(db_session)
     assert logger.notice.call_count == 1
+
+
+def test_member_engine_connects_as_the_member() -> None:
+    engine = holos_layer.member_engine(_ROLE, "p@ss:w/rd")
+    try:
+        assert engine.url.username == _ROLE
+        assert engine.url.password == "p@ss:w/rd"
+        assert engine.url.drivername == "postgresql+psycopg2"
+    finally:
+        engine.dispose()
+
+
+def test_member_engine_uses_the_apps_tls_settings() -> None:
+    ssl_args = {"sslmode": "verify-full", "sslrootcert": "/tmp/postgres-ca.crt"}
+    with (
+        patch(
+            "onyx.db.holos_layer.pg_ssl_psycopg2_connect_args", return_value=ssl_args
+        ),
+        patch("onyx.db.holos_layer.create_engine") as create_engine,
+    ):
+        holos_layer.member_engine(_ROLE, "secret")
+
+    kwargs = create_engine.call_args.kwargs
+    assert kwargs["connect_args"].items() >= ssl_args.items()
+    assert kwargs["poolclass"] is pool.NullPool
+
+
+def test_sign_up_inserts_a_user_and_rolls_back() -> None:
+    session = MagicMock()
+    with patch("onyx.db.holos_layer.Session") as session_cls:
+        session_cls.return_value.__enter__.return_value = session
+        holos_layer.create_user_and_roll_back(MagicMock())
+
+    user = session.add.call_args.args[0]
+    assert isinstance(user, User)
+    assert user.email == f"holos-layer-check-{user.id}@invalid"
+    assert user.is_active is True
+    assert user.is_superuser is False
+    assert user.is_verified is False
+    assert [name for name, _, _ in session.mock_calls] == [
+        "execute",
+        "execute",
+        "add",
+        "flush",
+        "rollback",
+    ]
+    assert _statements(session) == [
+        "SET LOCAL lock_timeout = '2s'",
+        'LOCK TABLE public."user" IN SHARE ROW EXCLUSIVE MODE NOWAIT',
+    ]
+    session.commit.assert_not_called()
+
+
+def test_sign_up_rolls_back_on_a_database_error() -> None:
+    session = MagicMock()
+    session.flush.side_effect = DBAPIError("INSERT", {}, Exception("denied"))
+    with (
+        patch("onyx.db.holos_layer.Session") as session_cls,
+        pytest.raises(DBAPIError),
+    ):
+        session_cls.return_value.__enter__.return_value = session
+        holos_layer.create_user_and_roll_back(MagicMock())
+
+    session.rollback.assert_called_once()
+    session.commit.assert_not_called()
+
+
+def _patch_member_credentials() -> tuple[Any, Any, Any]:
+    return (
+        patch(f"{_MOD}.configured", return_value=True),
+        patch(f"{_MOD}.HOLOS_MEMBER_POSTGRES_USER", _ROLE),
+        patch(f"{_MOD}.HOLOS_MEMBER_POSTGRES_PASSWORD", "secret"),
+    )
+
+
+def test_member_sign_up_check_passes_and_logs() -> None:
+    configured, user, password = _patch_member_credentials()
+    with (
+        configured,
+        user,
+        password,
+        patch(f"{_MOD}.member_engine") as member_engine,
+        patch(f"{_MOD}.create_user_and_roll_back") as create,
+        patch(f"{_MOD}.logger") as logger,
+    ):
+        holos_layer_members.check_member_sign_up()
+
+    member_engine.assert_called_once_with(_ROLE, "secret")
+    create.assert_called_once_with(member_engine.return_value)
+    member_engine.return_value.dispose.assert_called_once()
+    logger.notice.assert_called_once()
+    assert logger.notice.call_args.args[1] == _ROLE
+
+
+def test_member_sign_up_check_names_the_role_and_the_error() -> None:
+    error = DBAPIError(
+        "INSERT",
+        {},
+        Exception(
+            'must be owner of table user\nCONTEXT:  SQL statement "DROP TRIGGER"'
+        ),
+    )
+    configured, user, password = _patch_member_credentials()
+    with (
+        configured,
+        user,
+        password,
+        patch(f"{_MOD}.member_engine") as member_engine,
+        patch(f"{_MOD}.create_user_and_roll_back", side_effect=error),
+        patch(f"{_MOD}.logger") as logger,
+        pytest.raises(holos_layer_members.LayerMembersError) as raised,
+    ):
+        holos_layer_members.check_member_sign_up()
+
+    assert str(raised.value) == (
+        "A member of the layer (onyx_member) cannot create a user: "
+        'must be owner of table user CONTEXT: SQL statement "DROP TRIGGER"'
+    )
+    member_engine.return_value.dispose.assert_called_once()
+    logger.notice.assert_not_called()
+
+
+def _lock_not_available() -> DBAPIError:
+    return DBAPIError(
+        "LOCK", {}, LockNotAvailable("canceling statement due to lock timeout")
+    )
+
+
+def test_member_sign_up_check_retries_a_busy_table() -> None:
+    configured, user, password = _patch_member_credentials()
+    with (
+        configured,
+        user,
+        password,
+        patch(f"{_MOD}.member_engine"),
+        patch(
+            f"{_MOD}.create_user_and_roll_back",
+            side_effect=[_lock_not_available(), None],
+        ) as create,
+        patch(f"{_MOD}.time.sleep") as sleep,
+        patch(f"{_MOD}.logger") as logger,
+    ):
+        holos_layer_members.check_member_sign_up()
+
+    assert create.call_count == 2
+    sleep.assert_called_once()
+    logger.notice.assert_called_once()
+    logger.warning.assert_not_called()
+
+
+def test_member_sign_up_check_is_skipped_while_the_table_stays_busy() -> None:
+    configured, user, password = _patch_member_credentials()
+    with (
+        configured,
+        user,
+        password,
+        patch(f"{_MOD}.member_engine") as member_engine,
+        patch(
+            f"{_MOD}.create_user_and_roll_back",
+            side_effect=_lock_not_available(),
+        ) as create,
+        patch(f"{_MOD}.time.sleep") as sleep,
+        patch(f"{_MOD}.logger") as logger,
+    ):
+        holos_layer_members.check_member_sign_up()
+
+    assert create.call_count == holos_layer_members.SIGN_UP_CHECK_ATTEMPTS
+    assert sleep.call_count == holos_layer_members.SIGN_UP_CHECK_ATTEMPTS - 1
+    member_engine.return_value.dispose.assert_called_once()
+    logger.notice.assert_not_called()
+    logger.warning.assert_called_once()
+    assert "lock timeout" in logger.warning.call_args.args[1]
+
+
+def test_member_sign_up_check_does_not_retry_other_errors() -> None:
+    configured, user, password = _patch_member_credentials()
+    with (
+        configured,
+        user,
+        password,
+        patch(f"{_MOD}.member_engine"),
+        patch(
+            f"{_MOD}.create_user_and_roll_back",
+            side_effect=DBAPIError("INSERT", {}, Exception("permission denied")),
+        ) as create,
+        patch(f"{_MOD}.time.sleep") as sleep,
+        pytest.raises(holos_layer_members.LayerMembersError),
+    ):
+        holos_layer_members.check_member_sign_up()
+
+    create.assert_called_once()
+    sleep.assert_not_called()
+
+
+def test_member_sign_up_check_is_off_without_members() -> None:
+    with (
+        patch(f"{_MOD}.configured", return_value=False),
+        patch(f"{_MOD}.member_engine") as member_engine,
+        patch(f"{_MOD}.create_user_and_roll_back") as create,
+    ):
+        holos_layer_members.check_member_sign_up()
+
+    member_engine.assert_not_called()
+    create.assert_not_called()
