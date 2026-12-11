@@ -350,19 +350,52 @@ def test_member_sign_up_check_is_off_without_members() -> None:
     create.assert_not_called()
 
 
-def test_member_sign_up_check_is_off_on_a_managed_postgres() -> None:
+_MEMBER_URL = "postgresql://member:m%40mber-secret@db.svc:5432/fly-db"
+
+
+def test_member_sign_up_check_on_a_managed_postgres_uses_the_member_url() -> None:
     with (
         patch(f"{_MOD}.configured", return_value=True),
         patch(f"{_MOD}.managed_postgres", return_value=True),
+        patch(f"{_MOD}.HOLOS_MEMBER_DATABASE_URL", _MEMBER_URL),
         patch(f"{_MOD}.member_engine") as member_engine,
         patch(f"{_MOD}.create_user_and_roll_back") as create,
         patch(f"{_MOD}.logger") as logger,
     ):
         holos_layer_members.check_member_sign_up()
 
+    member_engine.assert_called_once_with("member", "m@mber-secret")
+    create.assert_called_once_with(member_engine.return_value)
+    assert logger.notice.call_args.args[1] == "member"
+
+
+def test_member_sign_up_check_on_a_managed_postgres_needs_the_member_url() -> None:
+    with (
+        patch(f"{_MOD}.configured", return_value=True),
+        patch(f"{_MOD}.managed_postgres", return_value=True),
+        patch(f"{_MOD}.HOLOS_MEMBER_DATABASE_URL", None),
+        patch(f"{_MOD}.member_engine") as member_engine,
+        pytest.raises(holos_layer_members.LayerMembersError) as raised,
+    ):
+        holos_layer_members.check_member_sign_up()
+
+    assert "HOLOS_MEMBER_DATABASE_URL" in str(raised.value)
     member_engine.assert_not_called()
-    create.assert_not_called()
-    logger.notice.assert_called_once()
+
+
+def test_member_sign_up_check_never_shows_the_member_url() -> None:
+    url = "postgresql://member:m%40mber-secret@db.svc:5432/fly-db?sslnegotiation=x"
+    with (
+        patch(f"{_MOD}.configured", return_value=True),
+        patch(f"{_MOD}.managed_postgres", return_value=True),
+        patch(f"{_MOD}.HOLOS_MEMBER_DATABASE_URL", url),
+        patch(f"{_MOD}.member_engine") as member_engine,
+        pytest.raises(holos_layer_members.LayerMembersError) as raised,
+    ):
+        holos_layer_members.check_member_sign_up()
+
+    assert "secret" not in str(raised.value)
+    member_engine.assert_not_called()
 
 
 # --- A layer on a managed Postgres (onyx-root-v2) ----------------------------
@@ -370,6 +403,7 @@ def test_member_sign_up_check_is_off_on_a_managed_postgres() -> None:
 
 def test_writer_statements_take_back_setval_and_the_read_only_tables() -> None:
     assert holos_layer.writer_restrict_statements("writer") == [
+        "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
         'REVOKE UPDATE ON ALL SEQUENCES IN SCHEMA public FROM "writer"',
         'REVOKE INSERT, UPDATE, DELETE ON TABLE public."alembic_version" FROM "writer"',
         'REVOKE INSERT, UPDATE, DELETE ON TABLE public."search_settings" FROM "writer"',
@@ -424,6 +458,7 @@ def _patch_layer(
         "DATABASE_URL": database_url,
         "HOLOS_MEMBER_POSTGRES_USER": postgres_user,
         "HOLOS_MEMBER_POSTGRES_PASSWORD": postgres_password,
+        "HOLOS_MEMBER_DATABASE_URL": _MEMBER_URL if database_url else None,
         **_OTHER_MEMBERS,
         **others,
     }
@@ -504,3 +539,20 @@ def test_database_url_and_a_members_postgres_user_are_refused() -> None:
         )
 
     assert "DATABASE_URL" in str(raised.value)
+
+
+def test_a_managed_postgres_layer_needs_the_member_url() -> None:
+    with pytest.raises(holos_layer_members.LayerMembersError) as raised:
+        _run_ensure_layer_members(
+            _patch_layer(
+                "postgresql://fly-user:pw@db:5432/fly-db",
+                None,
+                None,
+                HOLOS_MEMBER_DATABASE_URL=None,
+            )
+        )
+
+    assert str(raised.value) == (
+        "The layer sets some of its members' credentials but not "
+        "HOLOS_MEMBER_DATABASE_URL."
+    )

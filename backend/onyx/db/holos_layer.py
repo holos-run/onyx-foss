@@ -141,11 +141,16 @@ def writer_restrict_statements(role: str) -> list[str]:
     group role of a managed Postgres, to what member_grant_statements gives:
     the platform's default privileges give it DML on every table the owner
     makes and UPDATE on its sequences, and these take back setval and the
-    writes to MEMBER_READ_ONLY_TABLES. A table a later migration makes gets
-    the default privileges, so the background runs these at each start,
-    after the migrations."""
+    writes to MEMBER_READ_ONLY_TABLES, and CREATE on the schema from PUBLIC.
+    A table a later migration makes gets the default privileges, so the
+    background runs these at each start, after the migrations."""
     r = _quote_ident(role)
-    return [f"REVOKE UPDATE ON ALL SEQUENCES IN SCHEMA public FROM {r}"] + [
+    return [
+        # As member_grant_statements: PostgreSQL 15 and later already refuse
+        # PUBLIC this; say it anyway.
+        "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+        f"REVOKE UPDATE ON ALL SEQUENCES IN SCHEMA public FROM {r}",
+    ] + [
         f"REVOKE INSERT, UPDATE, DELETE ON TABLE public.{_quote_ident(t)} FROM {r}"
         for t in MEMBER_READ_ONLY_TABLES
     ]

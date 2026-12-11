@@ -31,20 +31,20 @@ rest at each start, after `alembic upgrade head` and setup_onyx:
 
 A layer of the kind onyx-root-v2 runs on a managed Postgres, whose service
 makes the members' user, of the group role writer, from the record's spec.
-Its background gets DATABASE_URL as the database's owner and no
-HOLOS_MEMBER_POSTGRES_*, so the PostgreSQL step makes no role and grants none:
-it runs the no-auth migration's function with the owner's rights, as above,
-and holds the writer role to what a member of the first kind may do, with
-alembic_version and search_settings read only and no setval on a sequence.
-The RustFS and OpenSearch steps are the same for both kinds.
+Its background gets DATABASE_URL as the database's owner, the members' URL as
+HOLOS_MEMBER_DATABASE_URL, and no HOLOS_MEMBER_POSTGRES_*, so the PostgreSQL
+step makes no role and grants none: it runs the no-auth migration's function
+with the owner's rights, as above, and holds the writer role to what a member
+of the first kind may do, with no CREATE on the schema, alembic_version and
+search_settings read only, and no setval on a sequence. The RustFS and
+OpenSearch steps, and the sign-up check, are the same for both kinds.
 
 Each step is off when its variables are unset, and idempotent: a start puts
 each user and grant as this module says, a changed password among them.
 
 Then check_member_sign_up connects as the members' PostgreSQL role and
 creates a user, as a sign-up does, in a transaction that it always rolls
-back, on a layer that gives the background the members' password. If the
-member cannot, the setup fails, so a layer whose members cannot
+back. If the member cannot, the setup fails, so a layer whose members cannot
 sign up stops at its build, not with a 500 in a preview. This catches, for
 example, an upstream change to the no-auth migration that the step above no
 longer matches. While the migration's trigger exists, the check's insert
@@ -85,6 +85,7 @@ from onyx.configs.app_configs import (
     S3_ENDPOINT_URL,
     S3_FILE_STORE_BUCKET_NAME,
 )
+from onyx.configs.connection_urls import parse_postgres_url
 from onyx.db.holos_layer import (
     NO_AUTH_MIGRATION_FUNCTION,
     connected_as,
@@ -113,6 +114,9 @@ HOLOS_MEMBER_POSTGRES_USER = _env("HOLOS_MEMBER_POSTGRES_USER")
 # CloudNativePG sets the role's password; the setup checks only that the layer
 # gives it, since the background's workers log in with it after the setup.
 HOLOS_MEMBER_POSTGRES_PASSWORD = _env("HOLOS_MEMBER_POSTGRES_PASSWORD")
+# On a managed Postgres (managed_postgres): the members' user's URL, which the
+# background's workers run with after the setup, and the sign-up check reads.
+HOLOS_MEMBER_DATABASE_URL = _env("HOLOS_MEMBER_DATABASE_URL")
 HOLOS_MEMBER_S3_ACCESS_KEY_ID = _env("HOLOS_MEMBER_S3_ACCESS_KEY_ID")
 HOLOS_MEMBER_S3_SECRET_ACCESS_KEY = _env("HOLOS_MEMBER_S3_SECRET_ACCESS_KEY")
 HOLOS_MEMBER_OPENSEARCH_USERNAME = _env("HOLOS_MEMBER_OPENSEARCH_USERNAME")
@@ -190,20 +194,28 @@ def _db_error(error: DBAPIError) -> str:
     return " ".join(str(error.orig if error.orig is not None else error).split())
 
 
-def check_member_sign_up() -> None:
-    """Create a user as the members' PostgreSQL role, as a sign-up does, and
-    roll it back. Raises LayerMembersError, with the database's error, if the
-    member cannot. Logs a warning and returns if the users table stays busy
-    for SIGN_UP_CHECK_ATTEMPTS tries. Off when the layer gives no members."""
-    if not configured():
-        return
+def _member_postgres_credentials() -> tuple[str, str]:
+    """The members' PostgreSQL user and password: on a managed Postgres, those
+    of HOLOS_MEMBER_DATABASE_URL, whose host and database are the owner's
+    DATABASE_URL's; otherwise HOLOS_MEMBER_POSTGRES_USER and _PASSWORD. The
+    errors never hold the URL."""
     if managed_postgres():
-        logger.notice(
-            "The sign-up check of the layer's members is off: the layer's "
-            "managed Postgres makes their user, and the background holds no "
-            "password of it."
-        )
-        return
+        if not HOLOS_MEMBER_DATABASE_URL:
+            raise LayerMembersError(
+                "The sign-up check needs HOLOS_MEMBER_DATABASE_URL on a layer "
+                "on a managed Postgres."
+            )
+        try:
+            url = parse_postgres_url(HOLOS_MEMBER_DATABASE_URL)
+        except ValueError as e:
+            raise LayerMembersError(
+                f"HOLOS_MEMBER_DATABASE_URL does not parse: {e}"
+            ) from None
+        if not (url.user and url.password):
+            raise LayerMembersError(
+                "HOLOS_MEMBER_DATABASE_URL gives no user and password."
+            )
+        return url.user, url.password
     role = HOLOS_MEMBER_POSTGRES_USER
     password = HOLOS_MEMBER_POSTGRES_PASSWORD
     if not (role and password):
@@ -211,6 +223,17 @@ def check_member_sign_up() -> None:
             "The sign-up check needs HOLOS_MEMBER_POSTGRES_USER and "
             "HOLOS_MEMBER_POSTGRES_PASSWORD."
         )
+    return role, password
+
+
+def check_member_sign_up() -> None:
+    """Create a user as the members' PostgreSQL role, as a sign-up does, and
+    roll it back. Raises LayerMembersError, with the database's error, if the
+    member cannot. Logs a warning and returns if the users table stays busy
+    for SIGN_UP_CHECK_ATTEMPTS tries. Off when the layer gives no members."""
+    if not configured():
+        return
+    role, password = _member_postgres_credentials()
     engine = member_engine(role, password)
     busy = ""
     try:
@@ -529,7 +552,9 @@ def ensure_layer_members(db_session: Session) -> None:
         ("HOLOS_MEMBER_OPENSEARCH_USERNAME", HOLOS_MEMBER_OPENSEARCH_USERNAME),
         ("HOLOS_MEMBER_OPENSEARCH_PASSWORD", HOLOS_MEMBER_OPENSEARCH_PASSWORD),
     ]
-    if not managed:
+    if managed:
+        required = [("HOLOS_MEMBER_DATABASE_URL", HOLOS_MEMBER_DATABASE_URL)] + required
+    else:
         required = [
             ("HOLOS_MEMBER_POSTGRES_USER", HOLOS_MEMBER_POSTGRES_USER),
             ("HOLOS_MEMBER_POSTGRES_PASSWORD", HOLOS_MEMBER_POSTGRES_PASSWORD),
@@ -550,10 +575,8 @@ def ensure_layer_members(db_session: Session) -> None:
         raise RuntimeError("Bug: every member variable is set past the check above.")
     if managed:
         ensure_managed_postgres_member(db_session, MANAGED_WRITER_ROLE)
-    elif HOLOS_MEMBER_POSTGRES_USER:
+    elif HOLOS_MEMBER_POSTGRES_USER:  # always set here, by the check above
         ensure_postgres_member(db_session, HOLOS_MEMBER_POSTGRES_USER)
-    else:
-        raise RuntimeError("Bug: every member variable is set past the check above.")
     ensure_s3_member(HOLOS_MEMBER_S3_ACCESS_KEY_ID, HOLOS_MEMBER_S3_SECRET_ACCESS_KEY)
     ensure_opensearch_member(
         HOLOS_MEMBER_OPENSEARCH_USERNAME, HOLOS_MEMBER_OPENSEARCH_PASSWORD
