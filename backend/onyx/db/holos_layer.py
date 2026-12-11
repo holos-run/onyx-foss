@@ -136,6 +136,28 @@ def member_grant_statements(role: str) -> list[str]:
     ]
 
 
+def writer_restrict_statements(role: str) -> list[str]:
+    """The statements, run as the tables' owner, that hold `role`, the writer
+    group role of a managed Postgres, to what member_grant_statements gives:
+    the platform's default privileges give it DML on every table the owner
+    makes and UPDATE on its sequences, and these take back setval and the
+    writes to MEMBER_READ_ONLY_TABLES. A table a later migration makes gets
+    the default privileges, so the background runs these at each start,
+    after the migrations."""
+    r = _quote_ident(role)
+    return [f"REVOKE UPDATE ON ALL SEQUENCES IN SCHEMA public FROM {r}"] + [
+        f"REVOKE INSERT, UPDATE, DELETE ON TABLE public.{_quote_ident(t)} FROM {r}"
+        for t in MEMBER_READ_ONLY_TABLES
+    ]
+
+
+def restrict_writer_role(db_session: Session, role: str) -> None:
+    """Run writer_restrict_statements as the session's user, the owner."""
+    for statement in writer_restrict_statements(role):
+        db_session.execute(text(statement))
+    db_session.commit()
+
+
 def grant_member_role(db_session: Session, role: str) -> None:
     """Run member_grant_statements as the session's user, the owner."""
     for statement in member_grant_statements(role):

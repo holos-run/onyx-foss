@@ -368,13 +368,28 @@ deploys with the same values. A step is off when its variables are unset.
    A failure stops the setup, so the log
    never says it is done. Without the keys the step does nothing; with only
    some of them it fails.
+
+   A layer of the kind `onyx-root-v2` runs on a managed Postgres (`fly mpg`),
+   whose service makes the members' user, of the role `writer`, from its
+   record's spec. Its background gets `DATABASE_URL` as the owner, `fly-user`,
+   and no `HOLOS_MEMBER_POSTGRES_*`, so this step makes no role and grants
+   none. It runs the no-auth migration's function with the owner's rights, and
+   takes back from the `writer` role the writes to `alembic_version` and
+   `search_settings` and `setval`, which the service's default privileges
+   give it. The log says "The layer's members' PostgreSQL role is restricted:
+   writer." The RustFS and OpenSearch users are made as above. The sign-up
+   check is off, since the background holds no password of the members' user.
+   A layer that sets both `DATABASE_URL` and `HOLOS_MEMBER_POSTGRES_*` fails.
 5. Last, the log says "The persistence layer's setup is done."
 
 The owner's credentials end with the setup. Before supervisord starts the
 Celery workers and beat, the background's command puts the members' scoped
 credentials in place of the owner's, and logs "The layer's background runs
-with the members' credentials." The workers take tasks from the layer's
-Valkey, which every preview can write to, so a preview can enqueue any task
+with the members' credentials." On an `onyx-root-v2` layer it has no
+members' PostgreSQL password, so the workers keep the owner's `DATABASE_URL`
+and switch RustFS and OpenSearch alone, and it logs "The layer's background
+runs with the members' RustFS and OpenSearch credentials." The workers take
+tasks from the layer's Valkey, which every preview can write to, so a preview can enqueue any task
 with any arguments. With the members' credentials, no task can do more than
 the preview itself could. The registered tasks that delete or create
 storage, and what they do on a layer:

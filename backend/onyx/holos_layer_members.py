@@ -29,12 +29,22 @@ rest at each start, after `alembic upgrade head` and setup_onyx:
   every user but admin, since the plugin lets any user change its own
   password.
 
+A layer of the kind onyx-root-v2 runs on a managed Postgres, whose service
+makes the members' user, of the group role writer, from the record's spec.
+Its background gets DATABASE_URL as the database's owner and no
+HOLOS_MEMBER_POSTGRES_*, so the PostgreSQL step makes no role and grants none:
+it runs the no-auth migration's function with the owner's rights, as above,
+and holds the writer role to what a member of the first kind may do, with
+alembic_version and search_settings read only and no setval on a sequence.
+The RustFS and OpenSearch steps are the same for both kinds.
+
 Each step is off when its variables are unset, and idempotent: a start puts
 each user and grant as this module says, a changed password among them.
 
 Then check_member_sign_up connects as the members' PostgreSQL role and
 creates a user, as a sign-up does, in a transaction that it always rolls
-back. If the member cannot, the setup fails, so a layer whose members cannot
+back, on a layer that gives the background the members' password. If the
+member cannot, the setup fails, so a layer whose members cannot
 sign up stops at its build, not with a 500 in a preview. This catches, for
 example, an upstream change to the no-auth migration that the step above no
 longer matches. While the migration's trigger exists, the check's insert
@@ -65,6 +75,7 @@ from sqlalchemy.orm import Session
 
 from onyx.configs.app_configs import (
     AWS_REGION_NAME,
+    DATABASE_URL,
     OPENSEARCH_ADMIN_PASSWORD,
     OPENSEARCH_ADMIN_USERNAME,
     OPENSEARCH_HOST,
@@ -81,6 +92,7 @@ from onyx.db.holos_layer import (
     grant_member_role,
     is_lock_not_available,
     member_engine,
+    restrict_writer_role,
     role_exists,
     run_no_auth_migration_as_owner,
 )
@@ -105,6 +117,10 @@ HOLOS_MEMBER_S3_ACCESS_KEY_ID = _env("HOLOS_MEMBER_S3_ACCESS_KEY_ID")
 HOLOS_MEMBER_S3_SECRET_ACCESS_KEY = _env("HOLOS_MEMBER_S3_SECRET_ACCESS_KEY")
 HOLOS_MEMBER_OPENSEARCH_USERNAME = _env("HOLOS_MEMBER_OPENSEARCH_USERNAME")
 HOLOS_MEMBER_OPENSEARCH_PASSWORD = _env("HOLOS_MEMBER_OPENSEARCH_PASSWORD")
+
+# The group role of a managed Postgres whose members the layer's users are, as
+# the platform's definition names it: writer, of fly mpg users create --role.
+MANAGED_WRITER_ROLE = "writer"
 
 # The RustFS policy and the OpenSearch role the members' users hold.
 MEMBER_POLICY_NAME = "onyx-layer-member"
@@ -156,6 +172,20 @@ def ensure_postgres_member(db_session: Session, role: str) -> None:
     logger.notice("The layer's members' PostgreSQL role is granted: %s.", role)
 
 
+def ensure_managed_postgres_member(db_session: Session, role: str) -> None:
+    """On a managed Postgres, which makes the members' user itself: run the
+    no-auth migration's function with the owner's rights, so that a member's
+    first sign-up completes, and hold `role`, the members' group role, to
+    what a member of the first kind may do."""
+    if run_no_auth_migration_as_owner(db_session):
+        logger.notice(
+            "The no-auth migration runs with the owner's rights: %s.",
+            NO_AUTH_MIGRATION_FUNCTION,
+        )
+    restrict_writer_role(db_session, role)
+    logger.notice("The layer's members' PostgreSQL role is restricted: %s.", role)
+
+
 def _db_error(error: DBAPIError) -> str:
     return " ".join(str(error.orig if error.orig is not None else error).split())
 
@@ -166,6 +196,13 @@ def check_member_sign_up() -> None:
     member cannot. Logs a warning and returns if the users table stays busy
     for SIGN_UP_CHECK_ATTEMPTS tries. Off when the layer gives no members."""
     if not configured():
+        return
+    if managed_postgres():
+        logger.notice(
+            "The sign-up check of the layer's members is off: the layer's "
+            "managed Postgres makes their user, and the background holds no "
+            "password of it."
+        )
         return
     role = HOLOS_MEMBER_POSTGRES_USER
     password = HOLOS_MEMBER_POSTGRES_PASSWORD
@@ -463,24 +500,41 @@ def configured() -> bool:
     )
 
 
+def managed_postgres() -> bool:
+    """Whether the layer runs on a managed Postgres, whose service makes the
+    members' user: DATABASE_URL is set, and no HOLOS_MEMBER_POSTGRES_*."""
+    return bool(DATABASE_URL) and not (
+        HOLOS_MEMBER_POSTGRES_USER or HOLOS_MEMBER_POSTGRES_PASSWORD
+    )
+
+
 def ensure_layer_members(db_session: Session) -> None:
     """Make each of the members' users the environment names. A layer that
-    names one names all three: a preview with the owner's credentials for one
-    service and scoped ones for another is a mistake, not a choice."""
+    names one names all of them: a preview with the owner's credentials for
+    one service and scoped ones for another is a mistake, not a choice. A
+    layer on a managed Postgres names no PostgreSQL user, which its service
+    makes (managed_postgres)."""
     if not configured():
         return
-    missing = [
-        name
-        for name, value in (
+    if DATABASE_URL and (HOLOS_MEMBER_POSTGRES_USER or HOLOS_MEMBER_POSTGRES_PASSWORD):
+        raise LayerMembersError(
+            "The layer sets both DATABASE_URL and HOLOS_MEMBER_POSTGRES_*: a "
+            "layer on a managed Postgres gives no members' PostgreSQL user, "
+            "since its service makes it."
+        )
+    managed = managed_postgres()
+    required = [
+        ("HOLOS_MEMBER_S3_ACCESS_KEY_ID", HOLOS_MEMBER_S3_ACCESS_KEY_ID),
+        ("HOLOS_MEMBER_S3_SECRET_ACCESS_KEY", HOLOS_MEMBER_S3_SECRET_ACCESS_KEY),
+        ("HOLOS_MEMBER_OPENSEARCH_USERNAME", HOLOS_MEMBER_OPENSEARCH_USERNAME),
+        ("HOLOS_MEMBER_OPENSEARCH_PASSWORD", HOLOS_MEMBER_OPENSEARCH_PASSWORD),
+    ]
+    if not managed:
+        required = [
             ("HOLOS_MEMBER_POSTGRES_USER", HOLOS_MEMBER_POSTGRES_USER),
             ("HOLOS_MEMBER_POSTGRES_PASSWORD", HOLOS_MEMBER_POSTGRES_PASSWORD),
-            ("HOLOS_MEMBER_S3_ACCESS_KEY_ID", HOLOS_MEMBER_S3_ACCESS_KEY_ID),
-            ("HOLOS_MEMBER_S3_SECRET_ACCESS_KEY", HOLOS_MEMBER_S3_SECRET_ACCESS_KEY),
-            ("HOLOS_MEMBER_OPENSEARCH_USERNAME", HOLOS_MEMBER_OPENSEARCH_USERNAME),
-            ("HOLOS_MEMBER_OPENSEARCH_PASSWORD", HOLOS_MEMBER_OPENSEARCH_PASSWORD),
-        )
-        if not value
-    ]
+        ] + required
+    missing = [name for name, value in required if not value]
     if missing:
         raise LayerMembersError(
             "The layer sets some of its members' credentials but not "
@@ -488,14 +542,18 @@ def ensure_layer_members(db_session: Session) -> None:
             + "."
         )
     if not (
-        HOLOS_MEMBER_POSTGRES_USER
-        and HOLOS_MEMBER_S3_ACCESS_KEY_ID
+        HOLOS_MEMBER_S3_ACCESS_KEY_ID
         and HOLOS_MEMBER_S3_SECRET_ACCESS_KEY
         and HOLOS_MEMBER_OPENSEARCH_USERNAME
         and HOLOS_MEMBER_OPENSEARCH_PASSWORD
     ):
         raise RuntimeError("Bug: every member variable is set past the check above.")
-    ensure_postgres_member(db_session, HOLOS_MEMBER_POSTGRES_USER)
+    if managed:
+        ensure_managed_postgres_member(db_session, MANAGED_WRITER_ROLE)
+    elif HOLOS_MEMBER_POSTGRES_USER:
+        ensure_postgres_member(db_session, HOLOS_MEMBER_POSTGRES_USER)
+    else:
+        raise RuntimeError("Bug: every member variable is set past the check above.")
     ensure_s3_member(HOLOS_MEMBER_S3_ACCESS_KEY_ID, HOLOS_MEMBER_S3_SECRET_ACCESS_KEY)
     ensure_opensearch_member(
         HOLOS_MEMBER_OPENSEARCH_USERNAME, HOLOS_MEMBER_OPENSEARCH_PASSWORD

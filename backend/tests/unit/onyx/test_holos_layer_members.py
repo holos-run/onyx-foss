@@ -348,3 +348,159 @@ def test_member_sign_up_check_is_off_without_members() -> None:
 
     member_engine.assert_not_called()
     create.assert_not_called()
+
+
+def test_member_sign_up_check_is_off_on_a_managed_postgres() -> None:
+    with (
+        patch(f"{_MOD}.configured", return_value=True),
+        patch(f"{_MOD}.managed_postgres", return_value=True),
+        patch(f"{_MOD}.member_engine") as member_engine,
+        patch(f"{_MOD}.create_user_and_roll_back") as create,
+        patch(f"{_MOD}.logger") as logger,
+    ):
+        holos_layer_members.check_member_sign_up()
+
+    member_engine.assert_not_called()
+    create.assert_not_called()
+    logger.notice.assert_called_once()
+
+
+# --- A layer on a managed Postgres (onyx-root-v2) ----------------------------
+
+
+def test_writer_statements_take_back_setval_and_the_read_only_tables() -> None:
+    assert holos_layer.writer_restrict_statements("writer") == [
+        'REVOKE UPDATE ON ALL SEQUENCES IN SCHEMA public FROM "writer"',
+        'REVOKE INSERT, UPDATE, DELETE ON TABLE public."alembic_version" FROM "writer"',
+        'REVOKE INSERT, UPDATE, DELETE ON TABLE public."search_settings" FROM "writer"',
+    ]
+
+
+def test_restrict_writer_role_runs_the_statements_and_commits() -> None:
+    db_session = MagicMock()
+
+    holos_layer.restrict_writer_role(db_session, "writer")
+
+    assert _statements(db_session) == holos_layer.writer_restrict_statements("writer")
+    db_session.commit.assert_called_once()
+
+
+def test_managed_postgres_step_runs_the_function_as_owner_then_restricts() -> None:
+    db_session = MagicMock()
+    calls = MagicMock()
+    calls.as_owner.return_value = True
+    with (
+        patch(f"{_MOD}.run_no_auth_migration_as_owner", calls.as_owner),
+        patch(f"{_MOD}.restrict_writer_role", calls.restrict),
+        patch(f"{_MOD}.role_exists") as role_exists,
+        patch(f"{_MOD}.grant_member_role") as grant,
+    ):
+        holos_layer_members.ensure_managed_postgres_member(db_session, "writer")
+
+    assert [name for name, _, _ in calls.mock_calls if "." not in name] == [
+        "as_owner",
+        "restrict",
+    ]
+    calls.restrict.assert_called_once_with(db_session, "writer")
+    role_exists.assert_not_called()
+    grant.assert_not_called()
+
+
+_OTHER_MEMBERS = {
+    "HOLOS_MEMBER_S3_ACCESS_KEY_ID": "onyx-member",
+    "HOLOS_MEMBER_S3_SECRET_ACCESS_KEY": "s3-secret",
+    "HOLOS_MEMBER_OPENSEARCH_USERNAME": "onyx_member",
+    "HOLOS_MEMBER_OPENSEARCH_PASSWORD": "os-secret",
+}
+
+
+def _patch_layer(
+    database_url: str | None,
+    postgres_user: str | None,
+    postgres_password: str | None,
+    **others: str | None,
+) -> list[Any]:
+    values = {
+        "DATABASE_URL": database_url,
+        "HOLOS_MEMBER_POSTGRES_USER": postgres_user,
+        "HOLOS_MEMBER_POSTGRES_PASSWORD": postgres_password,
+        **_OTHER_MEMBERS,
+        **others,
+    }
+    return [patch(f"{_MOD}.{name}", value) for name, value in values.items()]
+
+
+def _run_ensure_layer_members(patches: list[Any]) -> MagicMock:
+    steps = MagicMock()
+    with (
+        patch(f"{_MOD}.ensure_postgres_member", steps.postgres),
+        patch(f"{_MOD}.ensure_managed_postgres_member", steps.managed),
+        patch(f"{_MOD}.ensure_s3_member", steps.s3),
+        patch(f"{_MOD}.ensure_opensearch_member", steps.opensearch),
+        patch(f"{_MOD}.logger"),
+    ):
+        for p in patches:
+            p.start()
+        try:
+            holos_layer_members.ensure_layer_members(MagicMock())
+        finally:
+            for p in reversed(patches):
+                p.stop()
+    return steps
+
+
+def _step_names(steps: MagicMock) -> list[str]:
+    return [name for name, _, _ in steps.mock_calls if "." not in name]
+
+
+def test_a_managed_postgres_layer_makes_no_postgres_user() -> None:
+    steps = _run_ensure_layer_members(
+        _patch_layer("postgresql://fly-user:pw@db:5432/fly-db", None, None)
+    )
+
+    assert _step_names(steps) == ["managed", "s3", "opensearch"]
+    assert steps.managed.call_args.args[1] == "writer"
+    steps.postgres.assert_not_called()
+    steps.s3.assert_called_once_with("onyx-member", "s3-secret")
+    steps.opensearch.assert_called_once_with("onyx_member", "os-secret")
+
+
+def test_a_layer_of_the_first_kind_still_makes_the_postgres_user() -> None:
+    steps = _run_ensure_layer_members(_patch_layer(None, _ROLE, "pg-secret"))
+
+    assert _step_names(steps) == ["postgres", "s3", "opensearch"]
+    assert steps.postgres.call_args.args[1] == _ROLE
+    steps.managed.assert_not_called()
+
+
+def test_a_layer_of_the_first_kind_needs_the_postgres_password() -> None:
+    with pytest.raises(holos_layer_members.LayerMembersError) as raised:
+        _run_ensure_layer_members(_patch_layer(None, _ROLE, None))
+
+    assert "HOLOS_MEMBER_POSTGRES_PASSWORD" in str(raised.value)
+
+
+def test_a_managed_postgres_layer_still_needs_the_other_members() -> None:
+    with pytest.raises(holos_layer_members.LayerMembersError) as raised:
+        _run_ensure_layer_members(
+            _patch_layer(
+                "postgresql://fly-user:pw@db:5432/fly-db",
+                None,
+                None,
+                HOLOS_MEMBER_OPENSEARCH_PASSWORD=None,
+            )
+        )
+
+    assert str(raised.value) == (
+        "The layer sets some of its members' credentials but not "
+        "HOLOS_MEMBER_OPENSEARCH_PASSWORD."
+    )
+
+
+def test_database_url_and_a_members_postgres_user_are_refused() -> None:
+    with pytest.raises(holos_layer_members.LayerMembersError) as raised:
+        _run_ensure_layer_members(
+            _patch_layer("postgresql://fly-user:pw@db:5432/fly-db", _ROLE, "pg-secret")
+        )
+
+    assert "DATABASE_URL" in str(raised.value)

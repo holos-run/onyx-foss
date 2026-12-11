@@ -57,6 +57,17 @@ services:
             HOLOS_MEMBER_S3_ACCESS_KEY_ID HOLOS_MEMBER_S3_SECRET_ACCESS_KEY \
             HOLOS_MEMBER_OPENSEARCH_USERNAME HOLOS_MEMBER_OPENSEARCH_PASSWORD
           echo "The layer's background runs with the members' credentials."
+        elif [ -n "${HOLOS_MEMBER_S3_ACCESS_KEY_ID:-}" ]; then
+          # A layer on a managed Postgres (onyx-root-v2) gives the
+          # background no members' PostgreSQL password, so its workers keep
+          # the owner's DATABASE_URL; RustFS and OpenSearch switch as above.
+          export S3_AWS_ACCESS_KEY_ID="${HOLOS_MEMBER_S3_ACCESS_KEY_ID}"
+          export S3_AWS_SECRET_ACCESS_KEY="${HOLOS_MEMBER_S3_SECRET_ACCESS_KEY:?}"
+          export OPENSEARCH_ADMIN_USERNAME="${HOLOS_MEMBER_OPENSEARCH_USERNAME:?}"
+          export OPENSEARCH_ADMIN_PASSWORD="${HOLOS_MEMBER_OPENSEARCH_PASSWORD:?}"
+          unset HOLOS_MEMBER_S3_ACCESS_KEY_ID HOLOS_MEMBER_S3_SECRET_ACCESS_KEY \
+            HOLOS_MEMBER_OPENSEARCH_USERNAME HOLOS_MEMBER_OPENSEARCH_PASSWORD
+          echo "The layer's background runs with the members' RustFS and OpenSearch credentials."
         fi
         # Onyx's supervisord config, less two programs the layer does not
         # run, to keep within the Machine's memory: the Discord bot, which
