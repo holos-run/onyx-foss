@@ -454,6 +454,15 @@ chats, and the documents in the indexes. It cannot change the layer itself:
 - `USER_AUTH_SECRET` is shared: the previews share the users table, and a
   member that can change that table gains nothing from the secret.
 
+One function in `public` runs with its owner's rights, not with the member's:
+`migrate_no_auth_data_to_user()`, the trigger function of Onyx's no-auth
+migration. The first sign-up runs it. It gives the no-auth placeholder user's
+data to the new user, makes that user an admin, and drops itself and its
+trigger on `user`. Only the owner may drop the trigger, so as `onyx_member`
+that sign-up fails with 500. At each start, while the function exists, the
+background makes it `SECURITY DEFINER` and pins its `search_path` to
+`public, pg_temp`. After the first sign-up, the function is gone.
+
 A member can still change its own PostgreSQL password with `ALTER ROLE`, which
 locks out the other previews until the layer's admin sets it again. The
 OpenSearch admin password must pass OpenSearch's strength check; 32 random
