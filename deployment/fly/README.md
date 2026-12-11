@@ -16,7 +16,7 @@ Holos does not build or publish the web image. See [The web image](#the-web-imag
 | `compose.layer-background.yaml`, `fly.layer-background.toml` | The layer's Celery workers and indexing model server, app `<layer>-background` (kind `onyx-data`). |
 | `nginx/Dockerfile` | `ghcr.io/holos-run/onyx-nginx`: nginx with Onyx's config from `deployment/data/nginx`, rendered for upstreams on `127.0.0.1`. |
 | `model-server/Dockerfile` | `ghcr.io/holos-run/onyx-model-server`: the model server with CPU torch and the default embedding model in the image. |
-| `../../.github/workflows/holos-images.yml` | Builds the `ghcr.io/holos-run/*` images on a push to a `holos-*` branch, tagged with the branch and `sha-<long sha>`: `onyx-nginx`, `onyx-model-server`, `onyx-backend` (`backend/Dockerfile`, target `runtime`), `onyx-layer-rustfs-nginx` and `onyx-layer-opensearch-nginx` (the `Dockerfile` of `layer-rustfs/` and `layer-opensearch/`). |
+| `../../.github/workflows/holos-images.yml` | Builds the `ghcr.io/holos-run/*` images on a push to `holos` or a `holos-*` branch, tagged with the branch and `sha-<long sha>`: `onyx-nginx`, `onyx-model-server`, `onyx-backend` (`backend/Dockerfile`, target `runtime`), `onyx-layer-rustfs-nginx` and `onyx-layer-opensearch-nginx` (the `Dockerfile` of `layer-rustfs/` and `layer-opensearch/`). |
 
 Every image in the compose files is pinned as `<tag>@sha256:<digest>`. The two
 `ghcr.io/holos-run/*` images there are the Holos images workflow's build of a

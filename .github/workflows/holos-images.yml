@@ -10,27 +10,28 @@
 # <layer>-background, and the two nginx images for <layer>-rustfs and
 # <layer>-opensearch. A person may still `fly deploy` with a local build.
 #
-# It builds only holos-* branches, which the fork's ruleset protects. A manual
-# run from any other ref is skipped.
+# It builds only the holos branch and holos-* branches, which the fork's
+# ruleset protects. A manual run from any other ref is skipped.
 name: Holos images
 
 on:
   push:
     branches:
+      - "holos"
       - "holos-*"
   workflow_dispatch:
 
 permissions: {}
 
 # Never cancelled: the layer workflow deploys the images of any commit on a
-# holos-* branch by its sha- tag, so every push must finish its build.
+# holos or holos-* branch by its sha- tag, so every push must finish its build.
 concurrency:
   group: holos-images-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
-    if: startsWith(github.ref, 'refs/heads/holos-')
+    if: github.ref == 'refs/heads/holos' || startsWith(github.ref, 'refs/heads/holos-')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
