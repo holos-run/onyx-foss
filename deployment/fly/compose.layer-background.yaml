@@ -21,10 +21,20 @@ services:
       - -c
       - |
         set -eu
-        : "${POSTGRES_CA_PEM:?the layer sets POSTGRES_CA_PEM in the secrets of its members}"
-        printf '%s\n' "${POSTGRES_CA_PEM}" > "${POSTGRES_SSLROOTCERT}"
+        # Onyx writes the PostgreSQL and Valkey CAs to files itself.
+        # POSTGRES_CA_PEM is the older name of DATABASE_CA_PEM.
+        if [ -z "${DATABASE_CA_PEM:-}${POSTGRES_CA_PEM:-}" ]; then
+          echo "DATABASE_CA_PEM is not set (nor POSTGRES_CA_PEM): the layer sets it in the secrets of its members." >&2
+          exit 1
+        fi
         : "${REDIS_CA_PEM:?the layer sets REDIS_CA_PEM in the secrets of its members}"
-        printf '%s\n' "${REDIS_CA_PEM}" > "${REDIS_SSL_CA_CERTS}"
+        # The switch to the members' credentials below sets POSTGRES_USER and
+        # POSTGRES_PASSWORD, which the user and password of a DATABASE_URL
+        # would override, so the workers would run as the owner.
+        if [ -n "${HOLOS_MEMBER_POSTGRES_USER:-}" ] && [ -n "${DATABASE_URL:-}" ]; then
+          echo "DATABASE_URL and HOLOS_MEMBER_POSTGRES_USER are both set: the background cannot run its workers as the members' user. Give the layer one of them." >&2
+          exit 1
+        fi
         # The layer's one-time setup, which its previews skip: the
         # migrations, then setup_onyx, the file store's bucket, the LLM
         # provider and the docs' web connector. All are idempotent, so each

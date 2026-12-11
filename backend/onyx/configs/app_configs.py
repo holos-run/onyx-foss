@@ -5,6 +5,11 @@ import urllib.parse
 from datetime import datetime, timezone
 from typing import cast
 
+from onyx.configs.connection_urls import (
+    parse_postgres_url,
+    parse_redis_url,
+    write_ca_file,
+)
 from onyx.configs.constants import (
     AuthBackend,
     CacheBackendType,
@@ -40,6 +45,17 @@ def _non_negative_int_env(name: str, default: int) -> int:
         logger.warning("%s=%d is negative; falling back to %d", name, value, default)
         return default
     return value
+
+
+def _setting(url_value: str | None, env_value: str | None, default: str) -> str:
+    """A connection setting: the value a service URL gives, else the env var's
+    value, else ``default``."""
+    return url_value or env_value or default
+
+
+def _optional_setting(url_value: str | None, env_value: str | None) -> str | None:
+    """As ``_setting``, with None when neither gives a value."""
+    return url_value or env_value or None
 
 
 #####
@@ -637,16 +653,52 @@ LOCAL_EMBEDDING_MODEL_STARTUP_TIMEOUT = int(
 # Number of documents in a batch during indexing (further batching done by chunks before passing to bi-encoder)
 INDEX_BATCH_SIZE = int(os.environ.get("INDEX_BATCH_SIZE") or 16)
 
+# DATABASE_URL, when set, gives the host, port, user, password, database and
+# TLS settings, e.g. postgresql://user:pw@host:5432/db?sslmode=verify-full.
+# A part the URL does not give falls back to its POSTGRES_* setting below.
+DATABASE_URL = os.environ.get("DATABASE_URL") or None
+_DATABASE_URL = parse_postgres_url(DATABASE_URL) if DATABASE_URL else None
+if _DATABASE_URL and _DATABASE_URL.ignored_params:
+    logger.warning(
+        "DATABASE_URL has query parameters that Onyx does not use: %s",
+        ", ".join(_DATABASE_URL.ignored_params),
+    )
+# The CA certificate of the database server, PEM. POSTGRES_CA_PEM is its older
+# name, which a Holos persistence layer still sets.
+DATABASE_CA_PEM = (
+    os.environ.get("DATABASE_CA_PEM") or os.environ.get("POSTGRES_CA_PEM") or None
+)
+
 # Below are intended to match the env variables names used by the official postgres docker image
 # https://hub.docker.com/_/postgres
-POSTGRES_USER = os.environ.get("POSTGRES_USER") or "postgres"
+POSTGRES_USER = _setting(
+    _DATABASE_URL.user if _DATABASE_URL else None,
+    os.environ.get("POSTGRES_USER"),
+    "postgres",
+)
 # URL-encode the password for asyncpg to avoid issues with special characters on some machines.
 POSTGRES_PASSWORD = urllib.parse.quote_plus(
-    os.environ.get("POSTGRES_PASSWORD") or "password"
+    _setting(
+        _DATABASE_URL.password if _DATABASE_URL else None,
+        os.environ.get("POSTGRES_PASSWORD"),
+        "password",
+    )
 )
-POSTGRES_HOST = os.environ.get("POSTGRES_HOST") or "127.0.0.1"
-POSTGRES_PORT = os.environ.get("POSTGRES_PORT") or "5432"
-POSTGRES_DB = os.environ.get("POSTGRES_DB") or "postgres"
+POSTGRES_HOST = _setting(
+    _DATABASE_URL.host if _DATABASE_URL else None,
+    os.environ.get("POSTGRES_HOST"),
+    "127.0.0.1",
+)
+POSTGRES_PORT = _setting(
+    _DATABASE_URL.port if _DATABASE_URL else None,
+    os.environ.get("POSTGRES_PORT"),
+    "5432",
+)
+POSTGRES_DB = _setting(
+    _DATABASE_URL.database if _DATABASE_URL else None,
+    os.environ.get("POSTGRES_DB"),
+    "postgres",
+)
 AWS_REGION_NAME = os.environ.get("AWS_REGION_NAME") or "us-east-2"
 
 # --- Tenant sharding (multi-database) ---------------------------------------
@@ -803,20 +855,73 @@ USE_IAM_AUTH = os.getenv("USE_IAM_AUTH", "False").lower() == "true"
 # authenticate the server (and require POSTGRES_SSLROOTCERT to verify against);
 # `require` encrypts but does NOT protect against a man-in-the-middle. All of
 # this is ignored when USE_IAM_AUTH is true (IAM enforces its own TLS).
-POSTGRES_SSLMODE: str | None = os.environ.get("POSTGRES_SSLMODE") or None
+#
+# Each setting is the DATABASE_URL query parameter of the libpq name (sslmode,
+# sslrootcert, sslcert, sslkey, sslpassword, sslnegotiation), else the
+# POSTGRES_SSL* env var. When neither gives a mode and DATABASE_CA_PEM is set,
+# Onyx verifies the server (verify-full) against that CA, written to a file,
+# and starts TLS directly (sslnegotiation=direct).
+_POSTGRES_SSLMODE_GIVEN: str | None = _optional_setting(
+    _DATABASE_URL.sslmode if _DATABASE_URL else None, os.environ.get("POSTGRES_SSLMODE")
+)
+# True when Onyx chooses the TLS settings from DATABASE_CA_PEM alone.
+_POSTGRES_TLS_FROM_CA_PEM = bool(
+    not USE_IAM_AUTH and not _POSTGRES_SSLMODE_GIVEN and DATABASE_CA_PEM
+)
+POSTGRES_SSLMODE: str | None = _POSTGRES_SSLMODE_GIVEN or (
+    "verify-full" if _POSTGRES_TLS_FROM_CA_PEM else None
+)
 # Path to the CA bundle used to verify the server certificate for `verify-ca` /
 # `verify-full`. Required by managed providers (RDS, Cloud SQL, Azure) whose
 # server certs don't chain to a system-trusted CA; point it at the system bundle
-# if the server uses a publicly-trusted certificate.
-POSTGRES_SSLROOTCERT: str | None = os.environ.get("POSTGRES_SSLROOTCERT") or None
+# if the server uses a publicly-trusted certificate. Without one, a verifying
+# mode uses DATABASE_CA_PEM.
+POSTGRES_SSLROOTCERT: str | None = _optional_setting(
+    _DATABASE_URL.sslrootcert if _DATABASE_URL else None,
+    os.environ.get("POSTGRES_SSLROOTCERT"),
+)
+if (
+    not USE_IAM_AUTH
+    and not POSTGRES_SSLROOTCERT
+    and DATABASE_CA_PEM
+    and POSTGRES_SSLMODE in ("verify-ca", "verify-full")
+):
+    POSTGRES_SSLROOTCERT = write_ca_file(DATABASE_CA_PEM, "database")
 # Client certificate + key for mutual TLS (the server authenticating us). Both
 # must be set together, and are only used when POSTGRES_SSLMODE negotiates SSL
 # (require / verify-ca / verify-full).
-POSTGRES_SSLCERT: str | None = os.environ.get("POSTGRES_SSLCERT") or None
-POSTGRES_SSLKEY: str | None = os.environ.get("POSTGRES_SSLKEY") or None
-POSTGRES_SSLKEY_PASSWORD: str | None = (
-    os.environ.get("POSTGRES_SSLKEY_PASSWORD") or None
+POSTGRES_SSLCERT: str | None = _optional_setting(
+    _DATABASE_URL.sslcert if _DATABASE_URL else None, os.environ.get("POSTGRES_SSLCERT")
 )
+POSTGRES_SSLKEY: str | None = _optional_setting(
+    _DATABASE_URL.sslkey if _DATABASE_URL else None, os.environ.get("POSTGRES_SSLKEY")
+)
+POSTGRES_SSLKEY_PASSWORD: str | None = _optional_setting(
+    _DATABASE_URL.sslpassword if _DATABASE_URL else None,
+    os.environ.get("POSTGRES_SSLKEY_PASSWORD"),
+)
+# How the client starts TLS: `postgres` (a request on the plain connection) or
+# `direct` (TLS from the first byte, libpq 17 and later). None leaves the choice
+# to the drivers, which read PGSSLNEGOTIATION.
+POSTGRES_SSLNEGOTIATION: str | None = (
+    _DATABASE_URL.sslnegotiation if _DATABASE_URL else None
+) or ("direct" if _POSTGRES_TLS_FROM_CA_PEM else None)
+if (
+    not USE_IAM_AUTH
+    and _DATABASE_URL
+    and _DATABASE_URL.sslmode in ("verify-ca", "verify-full")
+    and not _DATABASE_URL.sslnegotiation
+    and DATABASE_CA_PEM
+    and not os.environ.get("PGSSLNEGOTIATION")
+):
+    # Used as given, but a TLS passthrough gateway, such as the one in front
+    # of a platform's managed PostgreSQL, refuses this.
+    logger.warning(
+        "DATABASE_URL sets sslmode=%s without sslnegotiation, so the drivers "
+        "ask the server for TLS on a plain connection. A TLS passthrough "
+        "gateway refuses that; add sslnegotiation=direct to reach one.",
+        _DATABASE_URL.sslmode,
+    )
 
 _VALID_POSTGRES_SSLMODES = frozenset(
     {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
@@ -898,14 +1003,61 @@ elif _HAS_POSTGRES_SSL_SECONDARY:
         "POSTGRES_SSLKEY_PASSWORD are set but POSTGRES_SSLMODE is not. Set a "
         "POSTGRES_SSLMODE (e.g. verify-full) so TLS is actually negotiated."
     )
+if (
+    not USE_IAM_AUTH
+    and POSTGRES_SSLNEGOTIATION == "direct"
+    and POSTGRES_SSLMODE not in _SSL_NEGOTIATING_SSLMODES
+):
+    # libpq refuses this pair, and asyncpg cannot start TLS directly without
+    # the SSLContext that only these modes get.
+    raise ValueError(
+        f"sslnegotiation=direct needs an sslmode of "
+        f"{sorted(_SSL_NEGOTIATING_SSLMODES)}; got {POSTGRES_SSLMODE!r}."
+    )
 
 # Redis IAM authentication - enables IAM-based authentication for Redis ElastiCache
 # Note: This is separate from RDS IAM auth as they use different authentication mechanisms
 USE_REDIS_IAM_AUTH = os.getenv("USE_REDIS_IAM_AUTH", "False").lower() == "true"
-REDIS_SSL = os.getenv("REDIS_SSL", "").lower() == "true"
-REDIS_HOST = os.environ.get("REDIS_HOST") or "localhost"
-REDIS_PORT = int(os.environ.get("REDIS_PORT", 6379))
-REDIS_PASSWORD = os.environ.get("REDIS_PASSWORD") or ""
+# REDIS_URL, when set, gives the host, port, password, database number and TLS
+# (rediss://), e.g. rediss://default:pw@host:6379. A part the URL does not give
+# falls back to its REDIS_* setting below.
+REDIS_URL = os.environ.get("REDIS_URL") or None
+_REDIS_URL = parse_redis_url(REDIS_URL) if REDIS_URL else None
+if _REDIS_URL and _REDIS_URL.ignored_params:
+    logger.warning(
+        "REDIS_URL has query parameters that Onyx does not use: %s",
+        ", ".join(_REDIS_URL.ignored_params),
+    )
+# The CA certificate of the Redis server, PEM. With TLS on and no other CA or
+# verification setting, Onyx verifies the server and its host name against it.
+REDIS_CA_PEM = os.environ.get("REDIS_CA_PEM") or None
+_REDIS_SSL_ENV = os.environ.get("REDIS_SSL")
+if _REDIS_URL:
+    REDIS_SSL = _REDIS_URL.ssl
+elif _REDIS_SSL_ENV:
+    REDIS_SSL = _REDIS_SSL_ENV.lower() == "true"
+else:
+    # A Redis CA without a URL or REDIS_SSL means the server speaks TLS.
+    REDIS_SSL = bool(REDIS_CA_PEM)
+_REDIS_TLS_FROM_CA_PEM = bool(REDIS_SSL and REDIS_CA_PEM)
+REDIS_HOST = _setting(
+    _REDIS_URL.host if _REDIS_URL else None, os.environ.get("REDIS_HOST"), "localhost"
+)
+REDIS_PORT = int(
+    _setting(
+        str(_REDIS_URL.port) if _REDIS_URL and _REDIS_URL.port else None,
+        os.environ.get("REDIS_PORT"),
+        "6379",
+    )
+)
+REDIS_PASSWORD = _setting(
+    _REDIS_URL.password if _REDIS_URL else None, os.environ.get("REDIS_PASSWORD"), ""
+)
+# The user of a REDIS_URL. None, as for `default`, sends only the password, so
+# Redis authenticates the default user.
+REDIS_USERNAME: str | None = (
+    _REDIS_URL.username if _REDIS_URL and _REDIS_URL.username != "default" else None
+)
 
 # this assumes that other redis settings remain the same as the primary
 REDIS_REPLICA_HOST = os.environ.get("REDIS_REPLICA_HOST") or REDIS_HOST
@@ -1003,13 +1155,33 @@ FEEDBACK_RATE_LIMITING_ENABLED = (
 )
 
 # Used for general redis things
-REDIS_DB_NUMBER = int(os.environ.get("REDIS_DB_NUMBER", 0))
+REDIS_DB_NUMBER = int(
+    _setting(
+        str(_REDIS_URL.db) if _REDIS_URL and _REDIS_URL.db is not None else None,
+        os.environ.get("REDIS_DB_NUMBER"),
+        "0",
+    )
+)
 
 # Used by celery as broker and backend
 REDIS_DB_NUMBER_CELERY_RESULT_BACKEND = int(
     os.environ.get("REDIS_DB_NUMBER_CELERY_RESULT_BACKEND", 14)
 )
 REDIS_DB_NUMBER_CELERY = int(os.environ.get("REDIS_DB_NUMBER_CELERY", 15))  # broker
+if (
+    _REDIS_URL
+    and _REDIS_URL.db is not None
+    and REDIS_DB_NUMBER
+    in (REDIS_DB_NUMBER_CELERY, REDIS_DB_NUMBER_CELERY_RESULT_BACKEND)
+):
+    logger.warning(
+        "REDIS_URL selects database %d, which Celery also uses as its broker "
+        "(REDIS_DB_NUMBER_CELERY=%d) or result backend "
+        "(REDIS_DB_NUMBER_CELERY_RESULT_BACKEND=%d).",
+        REDIS_DB_NUMBER,
+        REDIS_DB_NUMBER_CELERY,
+        REDIS_DB_NUMBER_CELERY_RESULT_BACKEND,
+    )
 
 # will propagate to both our redis client as well as celery's redis client
 REDIS_HEALTH_CHECK_INTERVAL = int(os.environ.get("REDIS_HEALTH_CHECK_INTERVAL", 60))
@@ -1031,11 +1203,25 @@ REDIS_SOCKET_TIMEOUT_KWARGS: dict[str, float] = {
 
 # https://docs.celeryq.dev/en/stable/userguide/configuration.html#redis-backend-settings
 # should be one of "required", "optional", or "none"
-REDIS_SSL_CERT_REQS = os.getenv("REDIS_SSL_CERT_REQS", "none")
-REDIS_SSL_CA_CERTS = os.getenv("REDIS_SSL_CA_CERTS", None)
-REDIS_SSL_CHECK_HOSTNAME = (
-    os.getenv("REDIS_SSL_CHECK_HOSTNAME", "false").lower() == "true"
+# Each is the REDIS_URL query parameter of the same name in lower case, else
+# the env var, else what REDIS_CA_PEM implies when TLS is on.
+REDIS_SSL_CERT_REQS = _setting(
+    _REDIS_URL.ssl_cert_reqs if _REDIS_URL else None,
+    os.environ.get("REDIS_SSL_CERT_REQS"),
+    "required" if _REDIS_TLS_FROM_CA_PEM else "none",
 )
+REDIS_SSL_CA_CERTS: str | None = _optional_setting(
+    _REDIS_URL.ssl_ca_certs if _REDIS_URL else None, os.getenv("REDIS_SSL_CA_CERTS")
+)
+if not REDIS_SSL_CA_CERTS and REDIS_CA_PEM and _REDIS_TLS_FROM_CA_PEM:
+    REDIS_SSL_CA_CERTS = write_ca_file(REDIS_CA_PEM, "redis")
+_REDIS_SSL_CHECK_HOSTNAME_ENV = os.getenv("REDIS_SSL_CHECK_HOSTNAME")
+if _REDIS_URL and _REDIS_URL.ssl_check_hostname is not None:
+    REDIS_SSL_CHECK_HOSTNAME = _REDIS_URL.ssl_check_hostname
+elif _REDIS_SSL_CHECK_HOSTNAME_ENV:
+    REDIS_SSL_CHECK_HOSTNAME = _REDIS_SSL_CHECK_HOSTNAME_ENV.lower() == "true"
+else:
+    REDIS_SSL_CHECK_HOSTNAME = _REDIS_TLS_FROM_CA_PEM
 # Client certificate + key for Redis mutual TLS (the server authenticating us).
 # Both must be set together and require REDIS_SSL=true. A managed Redis may hand
 # these out base64-encoded — decode them to files (e.g. a mounted secret) and

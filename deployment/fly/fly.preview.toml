@@ -25,17 +25,12 @@ primary_region = 'mar'
   # The layer's RustFS runs with RUSTFS_REGION us-east-1; Onyx signs with its
   # region, us-east-2 by default, so both are named us-east-1.
   AWS_REGION_NAME = 'us-east-1'
-  # PostgreSQL by TLS passthrough, which only direct TLS reaches. The api and
-  # mcp commands write POSTGRES_CA_PEM to POSTGRES_SSLROOTCERT before they start.
-  PGSSLNEGOTIATION = 'direct'
-  POSTGRES_SSLMODE = 'verify-full'
-  POSTGRES_SSLROOTCERT = '/tmp/postgres-ca.crt'
-  # Valkey by TLS passthrough, verified against the layer's CA. The api and mcp
-  # commands write REDIS_CA_PEM to REDIS_SSL_CA_CERTS before they start.
-  REDIS_SSL = 'true'
-  REDIS_SSL_CERT_REQS = 'required'
-  REDIS_SSL_CA_CERTS = '/tmp/valkey-ca.crt'
-  REDIS_SSL_CHECK_HOSTNAME = 'true'
+  # PostgreSQL by TLS passthrough, which only direct TLS reaches. With no TLS
+  # setting in DATABASE_URL or POSTGRES_SSLMODE, Onyx verifies the server
+  # (verify-full) against DATABASE_CA_PEM, which it writes to a file, and
+  # starts TLS directly (sslnegotiation=direct).
+  # Valkey by TLS passthrough: with REDIS_CA_PEM set and no other TLS setting,
+  # Onyx turns on TLS and verifies the server and its host name against it.
   # OpenSearch is the layer's app <layer>-opensearch, reached at its set name
   # (OPENSEARCH_HOST, from the layer) on machines-api's app plane, port 8082,
   # over HTTP; the egress gateway adds the preview's actor JWT. RustFS is

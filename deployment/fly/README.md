@@ -120,9 +120,10 @@ flyctl and machines-api set these limits. The files keep them.
   the build, not copied.
 - **No files.** flyctl drops directory mounts, and machines-api refuses
   files. The nginx config is in its image. The PostgreSQL CA comes as the fly
-  secret `POSTGRES_CA_PEM`, and the `api` and `mcp` commands write it to
-  `POSTGRES_SSLROOTCERT` before Onyx reads its configuration. In a preview they
-  also write the Valkey CA, `REDIS_CA_PEM`, to `REDIS_SSL_CA_CERTS`.
+  secret `DATABASE_CA_PEM`, or its older name `POSTGRES_CA_PEM`, and the
+  Valkey CA as `REDIS_CA_PEM`. Onyx writes each CA to a file of mode 0600
+  when it reads its configuration (`backend/onyx/configs/connection_urls.py`).
+  The commands only check that the CAs are set.
 - **Refused keys.** machines-api refuses `healthcheck`, `depends_on`, `user`,
   `secrets` and `env_from`. flyctl refuses `restart: unless-stopped`.
 - **No interpolation, no `env_file`.** flyctl reads `environment` only as a
@@ -144,13 +145,13 @@ kinds list the Anthropic credential.
 
 | Container | `[env]` (standalone / preview) | flyctl | machines-api | Its own | Total, standalone | Total, preview |
 | --- | --- | --- | --- | --- | --- | --- |
-| `app` | 14 / 19 | 2 | 1 | 0 | 17 | 22 |
-| `api` | 14 / 19 | 2 | 1 | 0 | 17 | 22 |
-| `mcp` | 14 / 19 | 2 | 1 | 3 | 20 | 25 |
-| `web` | 14 / 19 | 2 | 1 | 2 | 19 | 24 |
-| `model` | - / 19 | 2 | 1 | 0 | - | 22 |
+| `app` | 11 / 12 | 2 | 1 | 0 | 14 | 15 |
+| `api` | 11 / 12 | 2 | 1 | 0 | 14 | 15 |
+| `mcp` | 11 / 12 | 2 | 1 | 3 | 17 | 18 |
+| `web` | 11 / 12 | 2 | 1 | 2 | 16 | 17 |
+| `model` | - / 12 | 2 | 1 | 0 | - | 15 |
 
-`[env]` holds 14 entries in `fly.standalone.toml` and 19 in
+`[env]` holds 11 entries in `fly.standalone.toml` and 12 in
 `fly.preview.toml`. The layer apps' kind, `onyx-data`, lists the Anthropic
 credential too:
 
@@ -160,8 +161,8 @@ credential too:
 | `<layer>-rustfs` | `rustfs` | 0 | 2 | 1 | 6 | 9 |
 | `<layer>-opensearch` | `app` | 0 | 2 | 1 | 0 | 3 |
 | `<layer>-opensearch` | `opensearch` | 0 | 2 | 1 | 3 | 6 |
-| `<layer>-background` | `background` | 22 | 2 | 1 | 1 | 26 |
-| `<layer>-background` | `indexing` | 22 | 2 | 1 | 1 | 26 |
+| `<layer>-background` | `background` | 15 | 2 | 1 | 1 | 19 |
+| `<layer>-background` | `indexing` | 15 | 2 | 1 | 1 | 19 |
 
 Every container is under 32, so nothing moves to a file. The values that
 differ for each app, and the credentials, are secrets, which the init helper
@@ -170,11 +171,12 @@ sets at boot outside that count:
 | Secret | standalone | preview | What it is |
 | --- | --- | --- | --- |
 | `POSTGRES_HOST`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | yes | yes | The CNPG `-rw` Service, `<cluster>-rw.<ns>.svc.cluster.local`, and its user: the app user in a standalone preview, the layer's member role in a preview. The host must match the server certificate (`verify-full`). |
-| `POSTGRES_CA_PEM` | yes | yes | The CNPG cluster's CA certificate, PEM. |
+| `POSTGRES_CA_PEM` | yes | yes | The CNPG cluster's CA certificate, PEM. Onyx reads `DATABASE_CA_PEM` first, the name that machines-api's managed PostgreSQL attachment sets. |
+| `DATABASE_URL`, `REDIS_URL` | optional | optional | In place of the split `POSTGRES_*` and `REDIS_*` settings, as machines-api's managed PostgreSQL and Valkey attachments set them. See [Data](#data). |
 | `USER_AUTH_SECRET` | yes | yes | Signs Onyx's tokens; the api refuses to start without it. Shared by every preview of a layer. |
 | `ENCRYPTION_KEY_SECRET` | optional | optional | Protects nothing today: the MIT edition ignores it. `onyx/utils/encryption.py` stores connector and provider secrets as plain text and logs a warning when a key is set. It takes effect only if the Enterprise backend comes back; then every preview of a layer must share it. |
 | `WEB_DOMAIN` | yes | yes | `https://<app>.<apps domain>`. The preview's own kind writes it. |
-| `REDIS_HOST`, `REDIS_PASSWORD` | no | yes | The layer's Valkey Service, `valkey.<layer>.svc.cluster.local`. The host must match the server certificate (`REDIS_SSL_CHECK_HOSTNAME=true`). |
+| `REDIS_HOST`, `REDIS_PASSWORD` | no | yes | The layer's Valkey Service, `valkey.<layer>.svc.cluster.local`. The host must match the server certificate: Onyx checks it when it verifies against `REDIS_CA_PEM`. |
 | `REDIS_CA_PEM` | no | yes | The CA of the layer's Valkey certificate, PEM. |
 | `OPENSEARCH_HOST`, `OPENSEARCH_ADMIN_USERNAME`, `OPENSEARCH_ADMIN_PASSWORD` | no | yes | The layer's OpenSearch app at its set name, `set-<layer>-opensearch.machines-api.svc.cluster.local`, port 8082 (`OPENSEARCH_REST_API_PORT`), and the layer's member user, not `admin`. |
 | `S3_ENDPOINT_URL`, `S3_AWS_ACCESS_KEY_ID`, `S3_AWS_SECRET_ACCESS_KEY` | no | yes | The layer's RustFS app at its set name, `http://set-<layer>-rustfs.machines-api.svc.cluster.local:8082`, and the key of the layer's member user, not the root key. |
@@ -193,16 +195,31 @@ password, the encryption key and the rest, or do not deploy it.
 
 ## Data
 
-- **PostgreSQL** by TLS passthrough, which only direct TLS reaches:
-  `PGSSLNEGOTIATION=direct`, which libpq 17 (psycopg2-binary 2.9.11) and
-  asyncpg read from the environment, and `POSTGRES_SSLMODE=verify-full`.
-  PostgreSQL 17 and later refuse direct TLS without ALPN `postgresql`, which
-  `create_pg_ssl_context` sets for asyncpg.
-- **Valkey** by TLS passthrough with `REDIS_SSL=true`, verified:
-  `REDIS_SSL_CERT_REQS=required` against `REDIS_SSL_CA_CERTS`, with
-  `REDIS_SSL_CHECK_HOSTNAME=true`. Onyx's redis pool passes all three to
-  redis-py. Only `api` and `mcp` use Valkey; the model server does not, and the
-  Celery workers run in the layer.
+- **PostgreSQL** by TLS passthrough, which only direct TLS reaches.
+  `DATABASE_URL`, when set, gives the host, port, user, password, database
+  and TLS settings; a part it does not give comes from `POSTGRES_*`. Its
+  `sslmode`, `sslrootcert` and `sslnegotiation` are used as given. When
+  neither the URL nor `POSTGRES_SSLMODE` gives a mode and the PostgreSQL CA
+  is set, as for the URL that flyctl builds on `fly mpg create`, Onyx uses
+  `verify-full`, the CA written to a file, and `sslnegotiation=direct`. A
+  verifying mode with no `sslrootcert`, as in the URL of `fly mpg attach`,
+  also uses that CA. libpq 17 (psycopg2-binary 2.9.11) gets `sslnegotiation`,
+  and asyncpg gets `direct_tls` and an SSLContext with ALPN `postgresql`,
+  which PostgreSQL 17 and later need for direct TLS. A URL with a verifying
+  `sslmode` and no `sslnegotiation` is used as given, and Onyx logs a warning:
+  a TLS passthrough gateway refuses it.
+- **Valkey** by TLS passthrough. `REDIS_URL`, when set, gives the host,
+  port, user, password and database number, and `rediss://` turns on TLS; a
+  part it does not give comes from `REDIS_*`. Onyx sends a user other than
+  `default`; for `default` it sends only the password. Onyx logs a warning
+  when the URL's database is one that Celery uses (14 or 15). With TLS on and `REDIS_CA_PEM` set,
+  Onyx verifies the server and its host name against that CA, written to a
+  file named for the process's uid, unless `REDIS_SSL_CERT_REQS`, `REDIS_SSL_CA_CERTS` or
+  `REDIS_SSL_CHECK_HOSTNAME` (or the same option in the URL) says otherwise.
+  Without a URL, `REDIS_CA_PEM` alone turns on TLS. Onyx's redis pool and
+  Celery's broker and result backend get these settings. Only `api` and
+  `mcp` use Valkey in a preview; the model server does not, and the Celery
+  workers run in the layer.
 - **OpenSearch** at the layer app's set name over HTTP:
   `OPENSEARCH_USE_SSL=false`, port 8082, machines-api's app plane. The egress
   gateway adds the preview's actor JWT in `X-Holos-Actor`, which machines-api
@@ -422,7 +439,10 @@ to each member's secrets at boot, by the member's kind. Nobody sets them with
 Every layer app gets all of the owner set secrets, as every container of a
 Machine gets all of its app's secrets. The background makes the members' users
 from the `HOLOS_MEMBER_*` keys, then runs its Celery workers as those users
-([The layer's setup](#the-layers-setup)).
+([The layer's setup](#the-layers-setup)). It does that by setting
+`POSTGRES_USER` and `POSTGRES_PASSWORD`, which the user and password of a
+`DATABASE_URL` would override, so it refuses to start when both
+`DATABASE_URL` and `HOLOS_MEMBER_POSTGRES_USER` are set.
 
 **What a member can do.** The previews of a layer share its data by design, so
 a member can still read and change all of it: other previews' uploads and
@@ -452,8 +472,8 @@ chats, and the documents in the indexes. It cannot change the layer itself:
   its own password through the security API, and
   `plugins.security.restapi.endpoints_disabled` does not stop that on the
   pinned image.
-- Valkey: Onyx sends no user name, so every member uses Valkey's `default`
-  user. Its ACL refuses `@admin` commands, `FLUSHALL`, `FLUSHDB`, `SWAPDB`,
+- Valkey: the layer gives no user name, so every member uses Valkey's
+  `default` user. Its ACL refuses `@admin` commands, `FLUSHALL`, `FLUSHDB`, `SWAPDB`,
   `KEYS`, `RESTORE`, `MIGRATE`, and `SCRIPT` and `FUNCTION` `FLUSH`, `KILL`,
   `DELETE` and `RESTORE`. Valkey checks every `DUMP` payload it reads
   (`sanitize-dump-payload yes`).

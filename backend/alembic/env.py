@@ -1,7 +1,7 @@
 from onyx.db.engine.iam_auth import make_provide_iam_token_async
 from onyx.db.engine.migration_lock import schema_migration_lock
 from onyx.db.engine.migration_search_path import pin_search_path_per_transaction
-from onyx.db.engine.pg_ssl import create_pg_ssl_context
+from onyx.db.engine.pg_ssl import pg_ssl_asyncpg_connect_args
 from onyx.configs.app_configs import USE_IAM_AUTH
 from onyx.configs.app_configs import POSTGRES_HOST
 from onyx.configs.app_configs import POSTGRES_PORT
@@ -367,7 +367,7 @@ def create_migration_engine(target_url: str) -> AsyncEngine:
     engine = create_async_engine(
         target_url,
         poolclass=pool.NullPool,
-        connect_args={"ssl": create_pg_ssl_context()},
+        connect_args=pg_ssl_asyncpg_connect_args(),
     )
     if USE_IAM_AUTH:
         url = make_url(target_url)
