@@ -6,6 +6,8 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from psycopg2.errors import LockNotAvailable
+from sqlalchemy import pool
 from sqlalchemy.exc import DBAPIError
 
 from onyx import holos_layer_members
@@ -154,6 +156,21 @@ def test_member_engine_connects_as_the_member() -> None:
         engine.dispose()
 
 
+def test_member_engine_uses_the_apps_tls_settings() -> None:
+    ssl_args = {"sslmode": "verify-full", "sslrootcert": "/tmp/postgres-ca.crt"}
+    with (
+        patch(
+            "onyx.db.holos_layer.pg_ssl_psycopg2_connect_args", return_value=ssl_args
+        ),
+        patch("onyx.db.holos_layer.create_engine") as create_engine,
+    ):
+        holos_layer.member_engine(_ROLE, "secret")
+
+    kwargs = create_engine.call_args.kwargs
+    assert kwargs["connect_args"].items() >= ssl_args.items()
+    assert kwargs["poolclass"] is pool.NullPool
+
+
 def test_sign_up_inserts_a_user_and_rolls_back() -> None:
     session = MagicMock()
     with patch("onyx.db.holos_layer.Session") as session_cls:
@@ -166,7 +183,17 @@ def test_sign_up_inserts_a_user_and_rolls_back() -> None:
     assert user.is_active is True
     assert user.is_superuser is False
     assert user.is_verified is False
-    assert [name for name, _, _ in session.mock_calls] == ["add", "flush", "rollback"]
+    assert [name for name, _, _ in session.mock_calls] == [
+        "execute",
+        "execute",
+        "add",
+        "flush",
+        "rollback",
+    ]
+    assert _statements(session) == [
+        "SET LOCAL lock_timeout = '2s'",
+        'LOCK TABLE public."user" IN SHARE ROW EXCLUSIVE MODE NOWAIT',
+    ]
     session.commit.assert_not_called()
 
 
@@ -237,6 +264,78 @@ def test_member_sign_up_check_names_the_role_and_the_error() -> None:
     )
     member_engine.return_value.dispose.assert_called_once()
     logger.notice.assert_not_called()
+
+
+def _lock_not_available() -> DBAPIError:
+    return DBAPIError(
+        "LOCK", {}, LockNotAvailable("canceling statement due to lock timeout")
+    )
+
+
+def test_member_sign_up_check_retries_a_busy_table() -> None:
+    configured, user, password = _patch_member_credentials()
+    with (
+        configured,
+        user,
+        password,
+        patch(f"{_MOD}.member_engine"),
+        patch(
+            f"{_MOD}.create_user_and_roll_back",
+            side_effect=[_lock_not_available(), None],
+        ) as create,
+        patch(f"{_MOD}.time.sleep") as sleep,
+        patch(f"{_MOD}.logger") as logger,
+    ):
+        holos_layer_members.check_member_sign_up()
+
+    assert create.call_count == 2
+    sleep.assert_called_once()
+    logger.notice.assert_called_once()
+    logger.warning.assert_not_called()
+
+
+def test_member_sign_up_check_is_skipped_while_the_table_stays_busy() -> None:
+    configured, user, password = _patch_member_credentials()
+    with (
+        configured,
+        user,
+        password,
+        patch(f"{_MOD}.member_engine") as member_engine,
+        patch(
+            f"{_MOD}.create_user_and_roll_back",
+            side_effect=_lock_not_available(),
+        ) as create,
+        patch(f"{_MOD}.time.sleep") as sleep,
+        patch(f"{_MOD}.logger") as logger,
+    ):
+        holos_layer_members.check_member_sign_up()
+
+    assert create.call_count == holos_layer_members.SIGN_UP_CHECK_ATTEMPTS
+    assert sleep.call_count == holos_layer_members.SIGN_UP_CHECK_ATTEMPTS - 1
+    member_engine.return_value.dispose.assert_called_once()
+    logger.notice.assert_not_called()
+    logger.warning.assert_called_once()
+    assert "lock timeout" in logger.warning.call_args.args[1]
+
+
+def test_member_sign_up_check_does_not_retry_other_errors() -> None:
+    configured, user, password = _patch_member_credentials()
+    with (
+        configured,
+        user,
+        password,
+        patch(f"{_MOD}.member_engine"),
+        patch(
+            f"{_MOD}.create_user_and_roll_back",
+            side_effect=DBAPIError("INSERT", {}, Exception("permission denied")),
+        ) as create,
+        patch(f"{_MOD}.time.sleep") as sleep,
+        pytest.raises(holos_layer_members.LayerMembersError),
+    ):
+        holos_layer_members.check_member_sign_up()
+
+    create.assert_called_once()
+    sleep.assert_not_called()
 
 
 def test_member_sign_up_check_is_off_without_members() -> None:
