@@ -45,8 +45,13 @@ def upgrade() -> None:
             text(f"""
                 DO $$
                 BEGIN
-                    -- Check if the read-only user already exists
-                    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '{DB_READONLY_USER}') THEN
+                    -- Check if the read-only user already exists. A managed
+                    -- Postgres, such as Fly.io's or Holos's, migrates as a
+                    -- database owner that may not create roles; there the
+                    -- knowledge graph's user is left out, as the grant below
+                    -- already allows (holos-run fork).
+                    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '{DB_READONLY_USER}')
+                       AND (SELECT rolcreaterole OR rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
                         -- Create the read-only user with the specified password
                         EXECUTE format('CREATE USER %I WITH PASSWORD %L', '{DB_READONLY_USER}', '{DB_READONLY_PASSWORD}');
                         -- First revoke all privileges to ensure a clean slate
