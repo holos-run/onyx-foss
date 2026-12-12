@@ -9,7 +9,8 @@
 # machines-api-set-secrets to the app's own secrets at boot, outside that
 # count, so nobody sets them with fly secrets.
 
-primary_region = 'mar'
+# No primary_region: a Holos cluster has one region, which machines-api takes
+# when the region is left out (marina's mar, treasury's tre).
 
 [build]
   dockerfile = '../../backend/Dockerfile'

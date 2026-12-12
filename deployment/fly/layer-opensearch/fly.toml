@@ -10,7 +10,8 @@
 # key in [env] reaches every container and counts toward the 32 env entries a
 # container may have.
 
-primary_region = 'mar'
+# No primary_region: a Holos cluster has one region, which machines-api takes
+# when the region is left out (marina's mar, treasury's tre).
 
 [build]
   dockerfile = 'Dockerfile'
