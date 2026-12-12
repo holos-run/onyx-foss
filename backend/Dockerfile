@@ -211,6 +211,7 @@ COPY --chown=onyx:onyx ./scripts/reencrypt_secrets.py /app/scripts/reencrypt_sec
 COPY --chown=onyx:onyx ./scripts/rotate_llm_provider_keys.py /app/scripts/rotate_llm_provider_keys.py
 COPY --chown=onyx:onyx ./scripts/seed_dev_license.py /app/scripts/seed_dev_license.py
 COPY --chown=onyx:onyx ./scripts/craft_fc_smoke.py /app/scripts/craft_fc_smoke.py
+COPY --chown=onyx:onyx ./scripts/holos_layer_background.sh /app/scripts/holos_layer_background.sh
 RUN chmod +x /app/scripts/supervisord_entrypoint.sh
 
 # Put logo in assets
