@@ -107,13 +107,34 @@ def _quote_ident(name: str) -> str:
 # dropping an index.
 MEMBER_READ_ONLY_TABLES = ("alembic_version", "search_settings")
 
+# The columns of MEMBER_READ_ONLY_TABLES a member may update, so that it may
+# lock their rows: PostgreSQL takes SELECT ... FOR SHARE, which the indexing
+# pipeline runs on search_settings (lock_search_settings_for_share), only
+# from a role with UPDATE on a column of the table. id is the primary key,
+# which the tables that name a search setting reference, so the grant moves
+# no setting.
+MEMBER_LOCK_COLUMNS = {"search_settings": "id"}
+
+
+def _read_only_statements(r: str) -> list[str]:
+    """Take back the writes to MEMBER_READ_ONLY_TABLES from the quoted role
+    r, then give back UPDATE on their MEMBER_LOCK_COLUMNS: a table's REVOKE
+    takes back its column grants too."""
+    return [
+        f"REVOKE INSERT, UPDATE, DELETE ON TABLE public.{_quote_ident(t)} FROM {r}"
+        for t in MEMBER_READ_ONLY_TABLES
+    ] + [
+        f"GRANT UPDATE ({_quote_ident(c)}) ON TABLE public.{_quote_ident(t)} TO {r}"
+        for t, c in MEMBER_LOCK_COLUMNS.items()
+    ]
+
 
 def member_grant_statements(role: str) -> list[str]:
     """The statements, run as the schema's owner, that give `role` DML on
     the tables of the public schema, now and for those the owner makes later,
     and nothing more: no CREATE on the schema; no TRUNCATE, REFERENCES or
     TRIGGER; no setval on a sequence; and only SELECT on
-    MEMBER_READ_ONLY_TABLES."""
+    MEMBER_READ_ONLY_TABLES, with UPDATE on their MEMBER_LOCK_COLUMNS alone."""
     r = _quote_ident(role)
     return [
         # PostgreSQL 15 and later already refuse PUBLIC this; say it anyway.
@@ -130,10 +151,7 @@ def member_grant_statements(role: str) -> list[str]:
         f"GRANT USAGE, SELECT ON SEQUENCES TO {r}",
         "ALTER DEFAULT PRIVILEGES IN SCHEMA public "
         f"REVOKE UPDATE ON SEQUENCES FROM {r}",
-    ] + [
-        f"REVOKE INSERT, UPDATE, DELETE ON TABLE public.{_quote_ident(t)} FROM {r}"
-        for t in MEMBER_READ_ONLY_TABLES
-    ]
+    ] + _read_only_statements(r)
 
 
 def writer_restrict_statements(role: str) -> list[str]:
@@ -150,10 +168,7 @@ def writer_restrict_statements(role: str) -> list[str]:
         # PUBLIC this; say it anyway.
         "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
         f"REVOKE UPDATE ON ALL SEQUENCES IN SCHEMA public FROM {r}",
-    ] + [
-        f"REVOKE INSERT, UPDATE, DELETE ON TABLE public.{_quote_ident(t)} FROM {r}"
-        for t in MEMBER_READ_ONLY_TABLES
-    ]
+    ] + _read_only_statements(r)
 
 
 def restrict_writer_role(db_session: Session, role: str) -> None:

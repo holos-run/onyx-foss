@@ -407,6 +407,7 @@ def test_writer_statements_take_back_setval_and_the_read_only_tables() -> None:
         'REVOKE UPDATE ON ALL SEQUENCES IN SCHEMA public FROM "writer"',
         'REVOKE INSERT, UPDATE, DELETE ON TABLE public."alembic_version" FROM "writer"',
         'REVOKE INSERT, UPDATE, DELETE ON TABLE public."search_settings" FROM "writer"',
+        'GRANT UPDATE ("id") ON TABLE public."search_settings" TO "writer"',
     ]
 
 
@@ -556,3 +557,19 @@ def test_a_managed_postgres_layer_needs_the_member_url() -> None:
         "The layer sets some of its members' credentials but not "
         "HOLOS_MEMBER_DATABASE_URL."
     )
+
+
+def test_members_may_lock_search_settings_rows_but_not_write_them() -> None:
+    # SELECT ... FOR SHARE needs UPDATE on a column, and a table's REVOKE takes
+    # its column grants back, so the grant on id comes after the REVOKE.
+    for role, statements in (
+        ("onyx_member", holos_layer.member_grant_statements("onyx_member")),
+        ("writer", holos_layer.writer_restrict_statements("writer")),
+    ):
+        revoke = statements.index(
+            f'REVOKE INSERT, UPDATE, DELETE ON TABLE public."search_settings" FROM "{role}"'
+        )
+        grant = statements.index(
+            f'GRANT UPDATE ("id") ON TABLE public."search_settings" TO "{role}"'
+        )
+        assert revoke < grant
