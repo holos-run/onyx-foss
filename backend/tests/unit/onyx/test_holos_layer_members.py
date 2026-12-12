@@ -369,17 +369,16 @@ def test_member_sign_up_check_on_a_managed_postgres_uses_the_member_url() -> Non
     assert logger.notice.call_args.args[1] == "member"
 
 
-def test_member_sign_up_check_on_a_managed_postgres_needs_the_member_url() -> None:
+def test_member_sign_up_check_is_off_when_members_connect_as_the_owner() -> None:
     with (
         patch(f"{_MOD}.configured", return_value=True),
         patch(f"{_MOD}.managed_postgres", return_value=True),
         patch(f"{_MOD}.HOLOS_MEMBER_DATABASE_URL", None),
         patch(f"{_MOD}.member_engine") as member_engine,
-        pytest.raises(holos_layer_members.LayerMembersError) as raised,
+        patch(f"{_MOD}.logger"),
     ):
         holos_layer_members.check_member_sign_up()
 
-    assert "HOLOS_MEMBER_DATABASE_URL" in str(raised.value)
     member_engine.assert_not_called()
 
 
@@ -542,21 +541,19 @@ def test_database_url_and_a_members_postgres_user_are_refused() -> None:
     assert "DATABASE_URL" in str(raised.value)
 
 
-def test_a_managed_postgres_layer_needs_the_member_url() -> None:
-    with pytest.raises(holos_layer_members.LayerMembersError) as raised:
-        _run_ensure_layer_members(
-            _patch_layer(
-                "postgresql://fly-user:pw@db:5432/fly-db",
-                None,
-                None,
-                HOLOS_MEMBER_DATABASE_URL=None,
-            )
+def test_a_managed_postgres_layer_without_a_member_url_scopes_s3_and_opensearch() -> (
+    None
+):
+    steps = _run_ensure_layer_members(
+        _patch_layer(
+            "postgresql://fly-user:pw@db:5432/fly-db",
+            None,
+            None,
+            HOLOS_MEMBER_DATABASE_URL=None,
         )
-
-    assert str(raised.value) == (
-        "The layer sets some of its members' credentials but not "
-        "HOLOS_MEMBER_DATABASE_URL."
     )
+
+    assert _step_names(steps) == ["managed", "s3", "opensearch"]
 
 
 def test_members_may_lock_search_settings_rows_but_not_write_them() -> None:

@@ -18,12 +18,6 @@ if [ -n "${HOLOS_MEMBER_POSTGRES_USER:-}" ] && [ -n "${DATABASE_URL:-}" ]; then
   echo "DATABASE_URL and HOLOS_MEMBER_POSTGRES_USER are both set: the background cannot run its workers as the members' user. Give the layer one of them." >&2
   exit 1
 fi
-# A layer on a managed Postgres (onyx-root-v2) gives the members'
-# user's URL beside the owner's; the workers below run with it.
-if [ -n "${DATABASE_URL:-}" ] && [ -n "${HOLOS_MEMBER_S3_ACCESS_KEY_ID:-}" ] && [ -z "${HOLOS_MEMBER_DATABASE_URL:-}" ]; then
-  echo "HOLOS_MEMBER_DATABASE_URL is not set: a layer on a managed Postgres gives it beside DATABASE_URL, so that the background's workers do not run as the database's owner." >&2
-  exit 1
-fi
 # The layer's one-time setup, which its previews skip: the
 # migrations, then setup_onyx, the file store's bucket, the LLM
 # provider and the docs' web connector. All are idempotent, so each
@@ -47,10 +41,12 @@ if [ -n "${HOLOS_MEMBER_POSTGRES_USER:-}" ]; then
     HOLOS_MEMBER_OPENSEARCH_USERNAME HOLOS_MEMBER_OPENSEARCH_PASSWORD
   echo "The layer's background runs with the members' credentials."
 elif [ -n "${DATABASE_URL:-}" ] && [ -n "${HOLOS_MEMBER_S3_ACCESS_KEY_ID:-}" ]; then
-  # A layer on a managed Postgres (onyx-root-v2): the setup ran as
-  # fly-user, the owner, and the workers run as the members' user
-  # of the role writer, from HOLOS_MEMBER_DATABASE_URL.
-  export DATABASE_URL="${HOLOS_MEMBER_DATABASE_URL}"
+  # A layer on a managed Postgres (onyx-root-v2): every app of the layer
+  # connects as fly-user, the owner, as one fly mpg attach gives a Fly app,
+  # unless the layer gives HOLOS_MEMBER_DATABASE_URL for the workers.
+  if [ -n "${HOLOS_MEMBER_DATABASE_URL:-}" ]; then
+    export DATABASE_URL="${HOLOS_MEMBER_DATABASE_URL}"
+  fi
   export S3_AWS_ACCESS_KEY_ID="${HOLOS_MEMBER_S3_ACCESS_KEY_ID}"
   export S3_AWS_SECRET_ACCESS_KEY="${HOLOS_MEMBER_S3_SECRET_ACCESS_KEY:?}"
   export OPENSEARCH_ADMIN_USERNAME="${HOLOS_MEMBER_OPENSEARCH_USERNAME:?}"

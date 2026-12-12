@@ -233,6 +233,13 @@ def check_member_sign_up() -> None:
     for SIGN_UP_CHECK_ATTEMPTS tries. Off when the layer gives no members."""
     if not configured():
         return
+    if managed_postgres() and not HOLOS_MEMBER_DATABASE_URL:
+        # Every app of the layer connects as the owner, as one fly mpg attach
+        # gives a Fly app, so no member's sign-up differs from the owner's.
+        logger.notice(
+            "The sign-up check is off: the layer's members connect as the owner."
+        )
+        return
     role, password = _member_postgres_credentials()
     engine = member_engine(role, password)
     busy = ""
@@ -552,9 +559,7 @@ def ensure_layer_members(db_session: Session) -> None:
         ("HOLOS_MEMBER_OPENSEARCH_USERNAME", HOLOS_MEMBER_OPENSEARCH_USERNAME),
         ("HOLOS_MEMBER_OPENSEARCH_PASSWORD", HOLOS_MEMBER_OPENSEARCH_PASSWORD),
     ]
-    if managed:
-        required = [("HOLOS_MEMBER_DATABASE_URL", HOLOS_MEMBER_DATABASE_URL)] + required
-    else:
+    if not managed:
         required = [
             ("HOLOS_MEMBER_POSTGRES_USER", HOLOS_MEMBER_POSTGRES_USER),
             ("HOLOS_MEMBER_POSTGRES_PASSWORD", HOLOS_MEMBER_POSTGRES_PASSWORD),
