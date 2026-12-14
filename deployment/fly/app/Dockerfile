@@ -61,13 +61,12 @@ Tokenizer.from_pretrained('ibm-granite/granite-embedding-97m-multilingual-r2', r
 # Remove what the api and mcp never load:
 # - Playwright's Node.js driver, since the image has no browser.
 # - pip, test suites and __pycache__.
-# - litellm's proxy admin UI, since Onyx runs no litellm proxy.
 # - hf_xet, which only downloads, and HF_HUB_OFFLINE stops downloads.
 # - The Google discovery documents of services that
 #   onyx/connectors/google_utils/resources.py does not build.
 # Then strip the shared libraries.
 WORKDIR /usr/local/lib/python3.13/site-packages
-RUN rm -rf playwright/driver pip pip-*.dist-info litellm/proxy/_experimental hf_xet hf_xet-*.dist-info && \
+RUN rm -rf playwright/driver pip pip-*.dist-info hf_xet hf_xet-*.dist-info && \
     find . -depth -type d \( -name tests -o -name __pycache__ \) -exec rm -rf {} + && \
     docs=googleapiclient/discovery_cache/documents && \
     find "$docs" -type f -name '*.json' \
@@ -127,7 +126,11 @@ ENV PYTHONPATH=/app \
 
 # Write the bytecode of every module the api and mcp import at start, and of
 # no other, so a cold start does not compile them: about 20 seconds less.
-RUN HF_HUB_OFFLINE=1 python -c "import onyx.main, onyx.mcp_server_main"
+# litellm imports its chat completion handler, which needs
+# litellm.proxy._experimental, only at the first chat. Import it here too, so
+# that a prune of a module the chat needs fails the build, not the first chat.
+RUN HF_HUB_OFFLINE=1 python -c "import onyx.main, onyx.mcp_server_main" && \
+    python -c "import litellm.responses.mcp.chat_completions_handler"
 
 # The branch, tag or version the image came from. ONYX_VERSION is what the
 # footer and /api/version show; with no value it is the branch.
