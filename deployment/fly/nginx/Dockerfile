@@ -32,7 +32,8 @@ COPY data/nginx/app.conf.template \
 # root cannot write into a directory that another user owns with mode 0700.
 # With `user root`, nginx -t below makes the temporary paths under
 # /var/cache/nginx as root, and nginx needs no chown for them at run time:
-# an upload larger than client_body_buffer_size goes to client_temp.
+# an upload larger than client_body_buffer_size goes to client_temp. The build
+# fails if client_temp does not belong to root.
 # hadolint ignore=SC2016
 RUN sed -i 's/^user .*/user root;/' /etc/nginx/nginx.conf && \
     rm -f /etc/nginx/conf.d/default.conf && \
@@ -43,7 +44,8 @@ RUN sed -i 's/^user .*/user root;/' /etc/nginx/nginx.conf && \
     envsubst '$ONYX_MCP_SERVER_HOST' < mcp.conf.inc.template > /etc/nginx/conf.d/mcp.conf.inc && \
     echo "# No webhook server runs in a fly deploy." > /etc/nginx/conf.d/webhook.conf.inc && \
     rm -rf /tmp/onyx-nginx && \
-    nginx -t
+    nginx -t && \
+    test "$(stat -c %u /var/cache/nginx/client_temp)" = 0
 
 EXPOSE 80
 CMD ["nginx", "-g", "daemon off;"]
