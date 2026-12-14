@@ -5,6 +5,7 @@ the embedding model that runs in its place."""
 import importlib
 import os
 from collections.abc import Iterator
+from contextlib import ExitStack
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -58,61 +59,96 @@ def test_skips_setup_onyx_when_set() -> None:
         setup_onyx_on_startup(db_session, "public")
 
     setup_onyx.assert_not_called()
-    warm.assert_called_once_with(db_session)
+    warm.assert_called_once_with()
     db_session.assert_not_called()
 
 
-def _warm(provider_type: str | None, wait: MagicMock) -> MagicMock:
-    """Run the warm-up for search settings with provider_type, with the start
-    of its thread replaced by a call that runs the thread's work inline."""
-    search_settings = MagicMock(provider_type=provider_type, model_name="m")
+_GATES = {
+    "DISABLE_VECTOR_DB": False,
+    "LOCAL_EMBEDDING_MODEL_STARTUP_TIMEOUT": 600,
+    "MULTI_TENANT": False,
+    "INTEGRATION_TESTS_MODE": False,
+    "DISABLE_MODEL_SERVER": False,
+}
+
+
+def _warm(get_settings: MagicMock, wait: MagicMock, **gates: bool | int) -> MagicMock:
+    """Run the warm-up with its thread's work run inline, and return the mock
+    of the thread start."""
     with (
-        patch("onyx.setup.DISABLE_VECTOR_DB", False),
-        patch("onyx.setup.LOCAL_EMBEDDING_MODEL_STARTUP_TIMEOUT", 60),
-        patch("onyx.setup.MULTI_TENANT", False),
-        patch("onyx.setup.INTEGRATION_TESTS_MODE", False),
-        patch("onyx.setup.DISABLE_MODEL_SERVER", False),
-        patch("onyx.setup.get_current_search_settings", return_value=search_settings),
+        ExitStack() as stack,
+        patch("onyx.setup.get_session_with_current_tenant"),
+        patch("onyx.setup.get_current_search_settings", get_settings),
         patch("onyx.setup.wait_for_local_embedding_model", wait),
         patch(
             "onyx.setup.start_thread_future",
             side_effect=lambda operation, name: operation(),  # noqa: ARG005
         ) as start,
     ):
-        warm_local_embedding_model_in_background(MagicMock())
+        for name, value in {**_GATES, **gates}.items():
+            stack.enter_context(patch(f"onyx.setup.{name}", value))
+        warm_local_embedding_model_in_background()
     return start
 
 
+def _settings(provider_type: str | None) -> MagicMock:
+    return MagicMock(
+        return_value=MagicMock(provider_type=provider_type, model_name="m")
+    )
+
+
 def test_warms_self_hosted_model_in_a_thread() -> None:
+    get_settings = _settings(None)
     wait = MagicMock()
-    start = _warm(None, wait)
+    start = _warm(get_settings, wait)
 
     start.assert_called_once()
-    wait.assert_called_once()
+    wait.assert_called_once_with(get_settings.return_value, timeout=300)
+
+
+def test_warm_up_obeys_a_shorter_startup_timeout() -> None:
+    wait = MagicMock()
+    _warm(_settings(None), wait, LOCAL_EMBEDDING_MODEL_STARTUP_TIMEOUT=60)
+
+    assert wait.call_args.kwargs["timeout"] == 60
 
 
 def test_warm_up_failure_does_not_raise() -> None:
     wait = MagicMock(side_effect=RuntimeError("model server is down"))
-    _warm(None, wait)
+    _warm(_settings(None), wait)
 
     wait.assert_called_once()
 
 
-def test_does_not_warm_a_hosted_model() -> None:
+def test_search_settings_read_failure_does_not_raise() -> None:
+    get_settings = MagicMock(side_effect=RuntimeError("database is down"))
     wait = MagicMock()
-    start = _warm("openai", wait)
+    _warm(get_settings, wait)
 
-    start.assert_not_called()
+    get_settings.assert_called_once()
     wait.assert_not_called()
 
 
-def test_does_not_warm_without_a_model_server() -> None:
-    with (
-        patch("onyx.setup.DISABLE_MODEL_SERVER", True),
-        patch("onyx.setup.get_current_search_settings") as get_settings,
-        patch("onyx.setup.start_thread_future") as start,
-    ):
-        warm_local_embedding_model_in_background(MagicMock())
+def test_does_not_warm_a_hosted_model() -> None:
+    wait = MagicMock()
+    _warm(_settings("openai"), wait)
 
-    get_settings.assert_not_called()
+    wait.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "gate",
+    [
+        {"DISABLE_VECTOR_DB": True},
+        {"MULTI_TENANT": True},
+        {"INTEGRATION_TESTS_MODE": True},
+        {"DISABLE_MODEL_SERVER": True},
+        {"LOCAL_EMBEDDING_MODEL_STARTUP_TIMEOUT": 0},
+    ],
+)
+def test_does_not_warm_when_switched_off(gate: dict[str, bool | int]) -> None:
+    get_settings = _settings(None)
+    start = _warm(get_settings, MagicMock(), **gate)
+
     start.assert_not_called()
+    get_settings.assert_not_called()

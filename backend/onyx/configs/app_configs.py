@@ -113,6 +113,8 @@ DISABLE_VECTOR_DB = os.environ.get("DISABLE_VECTOR_DB", "").lower() == "true"
 # document index. Previews that share one database and document index set this,
 # and the database's owner runs setup_onyx once, so concurrent starts do not
 # race on those writes. Migrations are separate: they run from the command.
+# The api server still loads a self-hosted embedding model on the model server,
+# in a background thread that does not delay its start.
 SKIP_SETUP_ONYX_ON_STARTUP = (
     os.environ.get("SKIP_SETUP_ONYX_ON_STARTUP", "").lower() == "true"
 )
