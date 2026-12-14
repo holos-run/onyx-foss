@@ -1,7 +1,8 @@
 # fly.toml for an Onyx preview that joins a persistence layer (kind
 # onyx-app). Deploy from backend/, which is the build context:
 #
-#   cd backend && fly deploy -a <app> --config ../deployment/fly/fly.preview.toml
+#   cd backend && fly deploy -a <app> --config ../deployment/fly/fly.preview.toml \
+#     --build-arg ONYX_GIT_REF="$(git branch --show-current)"
 #
 # Every key in [env] reaches every container and counts toward the 32 env
 # entries a container may have. README.md counts them. The layer's hosts and
@@ -12,9 +13,12 @@
 # No primary_region: a Holos cluster has one region, which machines-api takes
 # when the region is left out (marina's mar, treasury's tre).
 
+# The app image, app/Dockerfile: the backend without a browser. Pass the
+# branch, which the footer and /api/version show:
+#
+#   fly deploy ... --build-arg ONYX_GIT_REF="$(git branch --show-current)"
 [build]
-  dockerfile = '../../backend/Dockerfile'
-  build-target = 'runtime'
+  dockerfile = 'app/Dockerfile'
   [build.compose]
     file = 'compose.preview.yaml'
 

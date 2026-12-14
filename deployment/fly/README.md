@@ -14,9 +14,10 @@ Holos does not build or publish the web image. See [The web image](#the-web-imag
 | `layer-rustfs/` | The layer's RustFS, app `<layer>-rustfs` (kind `onyx-data`): `compose.yaml`, `fly.toml`, and the `Dockerfile` and `nginx.conf` of its nginx. See [The layer apps](#the-layer-apps). |
 | `layer-opensearch/` | The layer's OpenSearch, app `<layer>-opensearch` (kind `onyx-data`), laid out the same way. |
 | `compose.layer-background.yaml`, `fly.layer-background.toml` | The layer's Celery workers and indexing model server, app `<layer>-background` (kind `onyx-data`). |
+| `app/Dockerfile` | `ghcr.io/holos-run/onyx-app`: the api and mcp image of a preview and of the live app. It is the backend without a browser, with smaller site-packages and the bytecode of the modules it loads at start. See [The app image](#the-app-image). |
 | `nginx/Dockerfile` | `ghcr.io/holos-run/onyx-nginx`: nginx with Onyx's config from `deployment/data/nginx`, rendered for upstreams on `127.0.0.1`. |
 | `model-server/Dockerfile` | `ghcr.io/holos-run/onyx-model-server`: the model server with CPU torch and the default embedding model in the image. |
-| `../../.github/workflows/holos-images.yml` | Builds the `ghcr.io/holos-run/*` images on a push to `holos` or a `holos-*` branch, tagged with the branch and `sha-<long sha>`: `onyx-nginx`, `onyx-model-server`, `onyx-backend` (`backend/Dockerfile`, target `runtime`), `onyx-layer-rustfs-nginx` and `onyx-layer-opensearch-nginx` (the `Dockerfile` of `layer-rustfs/` and `layer-opensearch/`). |
+| `../../.github/workflows/holos-images.yml` | Builds the `ghcr.io/holos-run/*` images on a push to `holos` or a `holos-*` branch, tagged with the branch and `sha-<long sha>`: `onyx-nginx`, `onyx-model-server`, `onyx-backend` (`backend/Dockerfile`, target `runtime`), `onyx-app` (`app/Dockerfile`), `onyx-layer-rustfs-nginx` and `onyx-layer-opensearch-nginx` (the `Dockerfile` of `layer-rustfs/` and `layer-opensearch/`). |
 
 Every image in the compose files is pinned as `<tag>@sha256:<digest>`. The two
 `ghcr.io/holos-run/*` images there are the Holos images workflow's build of a
@@ -51,13 +52,51 @@ once.
 looks for the compose file in the current directory, `backend/`.
 
 For a preview, create the app with `--kind onyx-app --root <layer>` and
-deploy with `fly.preview.toml`. The layer must be built first: its three apps
+deploy with `fly.preview.toml`, which builds `app/Dockerfile`:
+
+```sh
+cd backend
+fly apps create <app> --kind onyx-app --root <layer>
+fly deploy -a <app> --config ../deployment/fly/fly.preview.toml --ha=false \
+  --build-arg ONYX_GIT_REF="$(git branch --show-current)"
+```
+
+The layer must be built first: its three apps
 deployed, `alembic upgrade head` and `setup_onyx` run once. The layer gives the
 preview its hosts and credentials; nobody sets them with `fly secrets set`. A
 preview is one Machine of 2 CPUs and 8 GB. The kind's cap is 3 CPUs, since a
 Machine runs on one of marina's three gVisor workers, which book 4 CPUs each;
 at 2 CPUs a layer and two previews fit them with room for a wake
 (Preview_Environments, marina-has-room-for-a-layer-and-two-previews).
+
+## The app image
+
+`app/Dockerfile` builds the `api` and `mcp` image of a preview and of the
+layer's live app. It installs the same requirements as `backend/Dockerfile`,
+and leaves out what a preview does not use:
+
+- **No browser.** Chromium, its OS libraries and Playwright's Node.js driver
+  are about 1 GB. Only the web connector and the open_url tool's fallback use
+  them. The web connector runs in the layer's background, which keeps
+  `onyx-backend`. The image sets `OPEN_URL_PLAYWRIGHT_FALLBACK_ENABLED=false`.
+- **Smaller site-packages.** No test suites, pip, litellm's proxy UI or
+  hf_xet, only the Google discovery documents that Onyx builds clients from,
+  and stripped shared libraries.
+- **Bytecode at build.** The build imports `onyx.main` and
+  `onyx.mcp_server_main` once, so the image holds the bytecode of each module
+  they load. A cold start then does not compile them, which halves the
+  import time of the api.
+
+| Image | Compressed | Unpacked | Import of `onyx.main`, cold |
+| --- | --- | --- | --- |
+| `backend/Dockerfile`, target `runtime` | 672 MiB | 2.0 GiB | 66 s |
+| `app/Dockerfile` | 288 MiB | 1.1 GiB | 20 s |
+
+`ONYX_VERSION`, which the footer and `/api/version` show, is the branch
+(`ONYX_GIT_REF`) unless the build sets it. The Holos images workflow sets
+both to the branch it builds. A local `fly deploy` sets the branch with
+`--build-arg ONYX_GIT_REF="$(git branch --show-current)"`; without it, the
+footer shows "Onyx Development".
 
 ## The containers
 
