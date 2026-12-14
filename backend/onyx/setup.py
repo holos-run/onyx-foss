@@ -94,8 +94,46 @@ def setup_onyx_on_startup(db_session: Session, tenant_id: str) -> None:
             "SKIP_SETUP_ONYX_ON_STARTUP is set — skipping setup_onyx; "
             "the database's owner runs it."
         )
+        warm_local_embedding_model_in_background(db_session)
         return
     setup_onyx(db_session, tenant_id)
+
+
+def warm_local_embedding_model_in_background(db_session: Session) -> None:
+    """Load the self-hosted embedding model on the model server in a daemon
+    thread, which setup_onyx would otherwise do before the api starts. Without
+    it the first search waits for the model to load. It does not delay the
+    api's start, and a failure only logs a warning."""
+    if (
+        DISABLE_VECTOR_DB
+        or LOCAL_EMBEDDING_MODEL_STARTUP_TIMEOUT <= 0
+        or MULTI_TENANT
+        or INTEGRATION_TESTS_MODE
+        or DISABLE_MODEL_SERVER
+    ):
+        return
+    search_settings = get_current_search_settings(db_session)
+    if search_settings.provider_type is not None:
+        return
+    model_name = search_settings.model_name
+    # Load the lazy relationship that EmbeddingModel.from_db_model reads while
+    # the session is open, so the thread does not use the session.
+    _ = search_settings.cloud_provider
+
+    def warm() -> None:
+        start = time.monotonic()
+        try:
+            wait_for_local_embedding_model(search_settings)
+        except Exception as e:
+            logger.warning(
+                "Could not warm embedding model %s after %.0fs: %s",
+                model_name,
+                time.monotonic() - start,
+                e,
+            )
+
+    logger.notice("Warming embedding model %s in the background.", model_name)
+    start_thread_future(warm, name="embedding-model-warm-up")
 
 
 def setup_onyx(
