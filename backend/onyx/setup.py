@@ -25,6 +25,7 @@ from onyx.db.connector_credential_pair import (
 )
 from onyx.db.credentials import create_initial_public_credential
 from onyx.db.document import check_docs_exist
+from onyx.db.engine.sql_engine import get_session_with_current_tenant
 from onyx.db.enums import LLMModelFlowType
 from onyx.db.index_attempt import (
     cancel_indexing_attempts_past_model,
@@ -84,6 +85,9 @@ logger = setup_logger()
 
 _STARTUP_EMBED_TEXT = "Onyx startup check"
 _STARTUP_RETRY_SECONDS = 10
+# The background warm-up gives up sooner than the blocking wait of setup_onyx,
+# so a model server that never starts does not log warnings for long.
+_WARM_UP_TIMEOUT_SECONDS = 300
 
 
 def setup_onyx_on_startup(db_session: Session, tenant_id: str) -> None:
@@ -94,8 +98,53 @@ def setup_onyx_on_startup(db_session: Session, tenant_id: str) -> None:
             "SKIP_SETUP_ONYX_ON_STARTUP is set — skipping setup_onyx; "
             "the database's owner runs it."
         )
+        warm_local_embedding_model_in_background()
         return
     setup_onyx(db_session, tenant_id)
+
+
+def warm_local_embedding_model_in_background() -> None:
+    """Load the self-hosted embedding model on the model server in a daemon
+    thread, which setup_onyx would otherwise do before the api starts. Without
+    it the first search waits for the model to load. It does not delay the
+    api's start, and a failure only logs a warning."""
+    if (
+        DISABLE_VECTOR_DB
+        or LOCAL_EMBEDDING_MODEL_STARTUP_TIMEOUT <= 0
+        or MULTI_TENANT
+        or INTEGRATION_TESTS_MODE
+        or DISABLE_MODEL_SERVER
+    ):
+        return
+
+    def warm() -> None:
+        start = time.monotonic()
+        try:
+            with get_session_with_current_tenant() as db_session:
+                search_settings = get_current_search_settings(db_session)
+                if search_settings.provider_type is not None:
+                    return
+                # Load the lazy relationship that EmbeddingModel.from_db_model
+                # reads while the session is open.
+                _ = search_settings.cloud_provider
+            logger.notice(
+                "Warming embedding model %s in the background.",
+                search_settings.model_name,
+            )
+            wait_for_local_embedding_model(
+                search_settings,
+                timeout=min(
+                    _WARM_UP_TIMEOUT_SECONDS, LOCAL_EMBEDDING_MODEL_STARTUP_TIMEOUT
+                ),
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not warm the embedding model after %.0fs: %s",
+                time.monotonic() - start,
+                e,
+            )
+
+    start_thread_future(warm, name="embedding-model-warm-up")
 
 
 def setup_onyx(
@@ -184,11 +233,16 @@ def setup_onyx(
         update_default_multipass_indexing(db_session)
 
 
-def wait_for_local_embedding_model(search_settings: SearchSettings) -> None:
+def wait_for_local_embedding_model(
+    search_settings: SearchSettings, timeout: int | None = None
+) -> None:
     """Block until the inference model server embeds with the self-hosted model in
     use. Its first request loads the model, with a download if it is not cached
     (e.g. nomic, which the image does not bundle). Raise when the wait runs out,
-    so the API server does not start with search that cannot embed queries."""
+    so the API server does not start with search that cannot embed queries.
+    timeout defaults to LOCAL_EMBEDDING_MODEL_STARTUP_TIMEOUT."""
+    if timeout is None:
+        timeout = LOCAL_EMBEDDING_MODEL_STARTUP_TIMEOUT
     model_name = search_settings.model_name
     embedding_model = EmbeddingModel.from_db_model(
         search_settings=search_settings,
@@ -198,11 +252,11 @@ def wait_for_local_embedding_model(search_settings: SearchSettings) -> None:
     logger.notice(
         "Waiting up to %ss for the model server to load embedding model %s. "
         "It downloads the model first if the model is not in its cache.",
-        LOCAL_EMBEDDING_MODEL_STARTUP_TIMEOUT,
+        timeout,
         model_name,
     )
     start = time.monotonic()
-    deadline = start + LOCAL_EMBEDDING_MODEL_STARTUP_TIMEOUT
+    deadline = start + timeout
     last_error: Exception | None = None
     while (remaining := deadline - time.monotonic()) > 0:
         try:
@@ -242,7 +296,7 @@ def wait_for_local_embedding_model(search_settings: SearchSettings) -> None:
     )
     raise RuntimeError(
         f"The model server at {MODEL_SERVER_HOST}:{MODEL_SERVER_PORT} did not load "
-        f"embedding model {model_name} within {LOCAL_EMBEDDING_MODEL_STARTUP_TIMEOUT}s. "
+        f"embedding model {model_name} within {timeout}s. "
         f"{reason} If the model server cannot download the model (for example, it "
         "has no internet access), add the model to its Hugging Face cache. "
         "LOCAL_EMBEDDING_MODEL_STARTUP_TIMEOUT sets the wait; 0 disables it."

@@ -141,7 +141,10 @@ registry machines-api copies from (`ghcr.io/holos-run/*`,
 The persistence layer runs the Celery `background` workers, the indexing model
 server, `alembic upgrade head` and `setup_onyx`, once for every preview on it.
 A preview sets `SKIP_SETUP_ONYX_ON_STARTUP=true`, and its api command has no
-migration.
+migration. In place of `setup_onyx`, the api loads the self-hosted embedding
+model on its model server in a background thread. Thus the first question does
+not wait about 50 s for the model to load, and the api's start and `/health` do
+not wait for it.
 
 ## Rules
 
