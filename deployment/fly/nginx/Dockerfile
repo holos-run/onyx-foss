@@ -26,8 +26,16 @@ COPY data/nginx/app.conf.template \
 # The same substitution as data/nginx/run-nginx.sh with MCP_SERVER_ENABLED=true.
 # The webhook routes are left out: no webhook server runs, and they name a
 # resolver (127.0.0.11) that only Docker has.
+#
+# nginx runs as one process, as root (compose.*.yaml: master_process off), since
+# Substrate drops CAP_SETUID and CAP_SETGID. It drops CAP_DAC_OVERRIDE too, so
+# root cannot write into a directory that another user owns with mode 0700.
+# With `user root`, nginx -t below makes the temporary paths under
+# /var/cache/nginx as root, and nginx needs no chown for them at run time:
+# an upload larger than client_body_buffer_size goes to client_temp.
 # hadolint ignore=SC2016
-RUN rm -f /etc/nginx/conf.d/default.conf && \
+RUN sed -i 's/^user .*/user root;/' /etc/nginx/nginx.conf && \
+    rm -f /etc/nginx/conf.d/default.conf && \
     cd /tmp/onyx-nginx && \
     envsubst '$ONYX_BACKEND_API_HOST $ONYX_WEB_SERVER_HOST $ONYX_MCP_SERVER_HOST $NGINX_PROXY_CONNECT_TIMEOUT $NGINX_PROXY_SEND_TIMEOUT $NGINX_PROXY_READ_TIMEOUT' \
         < app.conf.template > /etc/nginx/conf.d/app.conf && \
