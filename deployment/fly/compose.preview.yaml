@@ -18,8 +18,8 @@ services:
     # switch its workers to the nginx user; one process serves instead.
     command: ["nginx", "-g", "daemon off; master_process off;"]
 
-  # The only service with `build`: flyctl builds backend/Dockerfile (target
-  # runtime) as fly.preview.toml says, and runs it here and in `mcp`.
+  # The only service with `build`: flyctl builds app/Dockerfile as
+  # fly.preview.toml says, and runs it here and in `mcp`.
   api:
     build: .
     command:

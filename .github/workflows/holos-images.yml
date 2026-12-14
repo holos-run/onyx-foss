@@ -1,14 +1,15 @@
 # Builds the images that the holos-run fork's fly deploys copy from
 # ghcr.io/holos-run (deployment/fly/README.md): nginx with Onyx's config for
 # 127.0.0.1, the model server with CPU torch and the default embedding model,
-# the backend (backend/Dockerfile, target runtime), and the nginx of the
+# the backend (backend/Dockerfile, target runtime), the app image of a preview
+# (deployment/fly/app/Dockerfile), and the nginx of the
 # persistence layer's RustFS and OpenSearch apps. It does not build the web
 # image: deploys use DanswerAI's published onyxdotapp/onyx-web-server.
 #
 # The layer workflow deploys the layer apps with `fly deploy --image` and
 # these images, since it runs no docker builds: the backend for
-# <layer>-background, and the two nginx images for <layer>-rustfs and
-# <layer>-opensearch. A person may still `fly deploy` with a local build.
+# <layer>-background, the app image for <layer>-live, and the two nginx
+# images for <layer>-rustfs and <layer>-opensearch. A person may still `fly deploy` with a local build.
 #
 # It builds only the holos branch and holos-* branches, which the fork's
 # ruleset protects. A manual run from any other ref is skipped.
@@ -53,6 +54,11 @@ jobs:
             context: backend
             file: backend/Dockerfile
             target: runtime
+          # The api and mcp image of a preview and of the live app, which
+          # fly.preview.toml builds: the backend without a browser.
+          - image: onyx-app
+            context: backend
+            file: deployment/fly/app/Dockerfile
           - image: onyx-layer-rustfs-nginx
             context: deployment/fly/layer-rustfs
             file: deployment/fly/layer-rustfs/Dockerfile
