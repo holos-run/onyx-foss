@@ -9,7 +9,7 @@ services:
   # on the container named `app`.
   app:
     # Pinned to the Holos images workflow's build of the fork's commit.
-    image: ghcr.io/holos-run/onyx-nginx:sha-df396d1cc14261f3a8399fae875fcc03a02c0062@sha256:40b586650ce44c612b56c3ac35bd6da104a7f5cc17423c8472e75e09ce3ecb87
+    image: ghcr.io/holos-run/onyx-nginx:sha-d6eb1e1a03d17154a2c2d7f1ac20b58d1af6e262@sha256:8d6042ca367bcfdf18e164c9a216383788c838f5129ca997922e32cc4653b5ee
     # Substrate drops CAP_SETGID and CAP_SETUID, so nginx's master cannot
     # switch its workers to the nginx user; one process serves instead.
     command: ["nginx", "-g", "daemon off; master_process off;"]
