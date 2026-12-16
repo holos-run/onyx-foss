@@ -1,0 +1,106 @@
+# The layer kind onyx-workers: Onyx's Celery workers and beat, and the
+# indexing model server, for one Onyx schema revision. It depends on an
+# onyx-data layer. See ../README.md.
+#
+# holos-api builds a layer of this kind (holos-run/holos-api, Layers) as one
+# Substrate actor, layer-<layer>, that runs background and indexing. The two
+# containers share the actor's network, so background reaches the model
+# server on 127.0.0.1:9000. background takes the secret onyx of the data
+# layer: the connection of its Postgres, Valkey, bucket and OpenSearch.
+#
+# The background runs the layer's one-time setup at each start, before its
+# workers: alembic upgrade head, then python -m onyx.holos_layer_setup
+# (backend/scripts/holos_layer_background.sh). The layer is ready when the
+# background's log says that the first index of the docs is done, which
+# comes after the setup.
+apiVersion: api.holos.run/v1alpha1
+kind: Kind
+metadata:
+  name: onyx-workers
+  namespace: holos-api
+spec:
+  displayName: Onyx workers
+  description: >-
+    Onyx's background workers and indexing model server for one schema
+    revision. They run the migrations and the setup once for every Onyx
+    stack of that revision.
+  type: Layer
+  role: workers
+  containers:
+    - name: background
+      image: ghcr.io/holos-run/onyx-backend:sha-0938fdc3b8b9a6041876f0b31bb0fa8b04f8e439@sha256:771b83baaa74f23802f158257a0fcae6ebd6bfc7b097bc696f6106270eab801a
+      dependsOn: [data]
+      command:
+        - /bin/sh
+        - /app/scripts/holos_layer_background.sh
+      cpu: 1500m
+      memory: 4608Mi
+      env:
+        # Two document-processing threads, not six, to stay in memory.
+        - name: CELERY_WORKER_DOCPROCESSING_CONCURRENCY
+          value: "2"
+        # The indexing container serves the indexing and the inference model.
+        - name: MODEL_SERVER_HOST
+          value: 127.0.0.1
+        - name: INDEXING_MODEL_SERVER_HOST
+          value: 127.0.0.1
+        # Inside an actor every public name resolves to a private address,
+        # so Onyx's default SSRF level refuses every fetch of the web
+        # connector. The kind's egress allow list is the guard.
+        - name: MCP_SERVER_ALLOW_PRIVATE_NETWORK
+          value: "true"
+        # No downloads at runtime: the models, tokenizers and the cost map
+        # are in the images.
+        - name: HF_HUB_OFFLINE
+          value: "1"
+        - name: LITELLM_LOCAL_MODEL_COST_MAP
+          value: "True"
+        - name: DISABLE_TELEMETRY
+          value: "true"
+        - name: ONYX_AIRGAPPED
+          value: "true"
+        # The layer's setup (backend/onyx/holos_layer_setup.py): an LLM
+        # provider with a placeholder key, which the egress gateway replaces
+        # with the project's credential, and a web connector of the docs,
+        # whose first index makes the layer ready.
+        - name: HOLOS_LAYER_LLM_PROVIDER
+          value: anthropic
+        - name: HOLOS_LAYER_LLM_MODEL
+          value: claude-haiku-5-5
+        - name: HOLOS_LAYER_DOCS_URL
+          value: https://holos.run/docs/
+    # The model server with CPU torch and the embedding model in the image,
+    # on 0.0.0.0:9000, as in deployment/fly/compose.layer-background.yaml.
+    - name: indexing
+      image: ghcr.io/holos-run/onyx-model-server:sha-df396d1cc14261f3a8399fae875fcc03a02c0062@sha256:90ac988aec1f7e054f4ad50a702a2fb8bdedb3592c92e19d5e7c10f5364c949c
+      cpu: 500m
+      memory: 1536Mi
+      env:
+        - name: INDEXING_ONLY
+          value: "True"
+        - name: HF_HUB_OFFLINE
+          value: "1"
+        - name: DISABLE_TELEMETRY
+          value: "true"
+  secretsTaken:
+    - name: onyx
+      sourceRole: data
+      containers: [background]
+  # The web connector scrapes the docs. The gateway passes TLS through, so
+  # the background checks the site's own certificate.
+  egress:
+    - host: holos.run
+  # The model provider's key, which the egress gateway puts in x-api-key.
+  # The key never enters the actor.
+  credentials:
+    - name: anthropic-api-key
+      required: true
+      containers: [background]
+      description: The Anthropic API key of the layer's LLM provider.
+  readiness:
+    # backend/onyx/holos_layer_watch.py writes this line once, after the
+    # setup and the first successful index of the docs.
+    logMatch:
+      container: background
+      pattern: "The layer's docs are indexed: [0-9]+ documents\\."
+    timeout: 60m
