@@ -5,7 +5,8 @@ which runs each compose service as a container of one Machine, a Substrate
 actor. The stock compose in `deployment/docker_compose/` cannot deploy that
 way, for the reasons in [Rules](#rules).
 
-Holos does not build or publish the web image. See [The web image](#the-web-image).
+Holos does not build or publish the web image of a deploy. See [The web image](#the-web-image).
+A pull request gets its own web image. See [Images of a pull request](#images-of-a-pull-request).
 
 | File | What it is |
 | --- | --- |
@@ -18,6 +19,7 @@ Holos does not build or publish the web image. See [The web image](#the-web-imag
 | `nginx/Dockerfile` | `ghcr.io/holos-run/onyx-nginx`: nginx with Onyx's config from `deployment/data/nginx`, rendered for upstreams on `127.0.0.1`. |
 | `model-server/Dockerfile` | `ghcr.io/holos-run/onyx-model-server`: the model server with CPU torch and the default embedding model in the image. |
 | `../../.github/workflows/holos-images.yml` | Builds the `ghcr.io/holos-run/*` images on a push to `holos` or a `holos-*` branch, tagged with the branch and `sha-<long sha>`: `onyx-nginx`, `onyx-model-server`, `onyx-backend` (`backend/Dockerfile`, target `runtime`), `onyx-app` (`app/Dockerfile`), `onyx-layer-rustfs-nginx` and `onyx-layer-opensearch-nginx` (the `Dockerfile` of `layer-rustfs/` and `layer-opensearch/`). |
+| `../../.github/workflows/holos-pr-images.yml` | Builds `onyx-app` and `onyx-web` for each head of a pull request to `holos`, tagged `sha-<head sha>`. See [Images of a pull request](#images-of-a-pull-request). |
 
 Every image in the compose files is pinned as `<tag>@sha256:<digest>`. The two
 `ghcr.io/holos-run/*` images there are the Holos images workflow's build of a
@@ -641,6 +643,38 @@ regions (#19046)", which is the mirror commit this branch starts from. They
 still differ in what the mirror and the fork change: the mirror strips the
 Enterprise backend, and the fork adds its own commits. Each rebase brings a
 new skew to check.
+
+## Images of a pull request
+
+The Holos PR images workflow (`.github/workflows/holos-pr-images.yml`) runs
+when a pull request to `holos` is opened, reopened or gets a new head. It
+builds two images from the head commit, not from the merge commit:
+
+| Image | Built from | Use in a preview |
+| --- | --- | --- |
+| `ghcr.io/holos-run/onyx-app:sha-<head sha>` | `app/Dockerfile` | The `image` of the preview stack: its api and mcp. |
+| `ghcr.io/holos-run/onyx-web:sha-<head sha>` | `web/Dockerfile` | The web server. By convention it has the same tag as `onyx-app`. |
+
+- Each image has one tag, `sha-` and the full 40-character sha of the head.
+  A tag is written once: the workflow does not build an image whose tag
+  exists, such as on a re-run or on a `holos-*` branch, which the Holos images
+  workflow builds too.
+- The images of a head are ready when both tags exist. A controller sends a
+  HEAD request for the manifest of each tag. When both return 200, it asks
+  the Holos API for a preview stack. The HEAD request accepts the OCI image
+  index media type, since the build pushes an index. A failed build leaves a
+  tag missing, so the head never becomes ready.
+- Both packages are public, so a cluster pulls them and a controller checks
+  them with no credential. A package the workflow makes on its first push
+  starts private and is made public by hand once.
+- The workflow builds only a pull request whose head branch is on this fork.
+  It skips a pull request from another repository, so the push credential
+  never builds outside code.
+- A new head cancels the build of an older head of the same branch, and
+  never the build of the newest head.
+- `onyx-web` holds `web/src/ee`, which is under the Onyx Enterprise License.
+  Its license label is `NOASSERTION`, as upstream's web image. The
+  Enterprise License permits use for development and testing only.
 
 ## SKIP_SETUP_ONYX_ON_STARTUP
 
