@@ -10,6 +10,7 @@ images that the Holos images workflow builds
 | --- | --- |
 | `kinds/onyx-data.yaml` | The layer kind `onyx-data`, role `data`: the Postgres, Valkey, bucket and OpenSearch of one schema revision. |
 | `kinds/onyx-workers.yaml` | The layer kind `onyx-workers`, role `workers`: the Celery workers, beat and the indexing model server. It depends on `onyx-data`. |
+| `kinds/onyx-app.yaml` | The stack kind `onyx-app`: one Onyx preview, with nginx, the api, MCP, web and the inference model server. It depends on `onyx-data` and `onyx-workers`. |
 
 The distro renders these kinds into the `holos-api` namespace. The files
 here are the records that the distro renders, kept next to the code that
@@ -23,8 +24,8 @@ layer:
 
 1. `onyx-data`: data that does not depend on other data.
 2. `onyx-workers`: the workers, which depend on the data.
-3. The stack's own layer (the stack kind `onyx-app`, a later item): app,
-   api, web, mcp and model.
+3. The stack's own containers (the stack kind `onyx-app`): app, api, mcp,
+   web and model.
 
 A workload depends only on layers below its own layer.
 
@@ -111,6 +112,94 @@ ready in 60 minutes fails.
 The background needs no change for this. The log line already exists for
 the fly layer workflow, and the Holos API reads logs. A readiness probe in
 the background was not added, because the background answers no requests.
+
+## Stacks
+
+A stack is one Onyx preview. Create it with `CreateStack` of
+`holos.api.v1.StackService`, from the kind `onyx-app`, on the two layers of
+its schema revision, lowest first. This is the `stack` field of the
+request, in project `p`:
+
+```json
+{
+  "kind": "projects/p/kinds/onyx-app",
+  "layers": ["projects/p/layers/onyx-6fb7-data", "projects/p/layers/onyx-6fb7-workers"],
+  "image": "ghcr.io/holos-run/onyx-app:sha-<commit>@sha256:<digest>",
+  "labels": {"pr": "42"}
+}
+```
+
+- `image` goes into the `api` and `mcp` containers (`takesStackImage`). It
+  is the `onyx-app` image of the branch, which the Holos images workflow
+  builds (`deployment/fly/app/Dockerfile`).
+- Give each image by digest. holos-api refuses a tag alone. The tag can
+  stay in front of the digest, as above. Get the digest from the push
+  (`docker buildx build --push --metadata-file`), or with
+  `docker buildx imagetools inspect ghcr.io/holos-run/onyx-app:sha-<commit>`.
+- `images` can replace the `web` image (`imageReplaceable`) for a branch
+  that changes `web/`: `{"web": "<image>@sha256:<digest>"}`. An entry for
+  `api` or `mcp` wins over `image`.
+- `labels` are yours, such as the pull request. `ListStacks` with the filter
+  `labels.pr = "42"` finds the stack of a pull request, and
+  `layers:"projects/p/layers/onyx-6fb7-data"` the stacks of a layer.
+
+holos-api refuses the create until both layers are `READY`, and refuses
+layers in the wrong order or of the wrong roles.
+
+### onyx-app
+
+holos-api runs one Substrate actor, `stack-<stack>`, with five containers
+on one network, as `deployment/fly/compose.preview.yaml` runs them on one
+fly Machine:
+
+| Container | Image | What it does |
+| --- | --- | --- |
+| `app` | `onyx-nginx` at `0938fdc` | nginx on port 80, where the router sends the actor's traffic. It has no command, so the image's entrypoint turns on the trusted header sign-in. Its args run nginx as one process. |
+| `api` | The stack's `image` | Waits for the member grants (`onyx.holos_layer_grant_wait`), then runs uvicorn on `127.0.0.1:8080`. |
+| `mcp` | The stack's `image` | Waits for the grants, then runs the MCP server on `127.0.0.1:8090`. |
+| `web` | DanswerAI's `onyx-web-server`, or the stack's `images.web` | The web server on `127.0.0.1:3000`. |
+| `model` | `onyx-model-server` | The inference model server on port 9000. |
+
+`api`, `mcp` and `web` get `WEB_DOMAIN`, the stack's URI, from `stackURI`.
+
+The probe of `app` is `/api/health` through nginx, so the stack is ready,
+and a woken stack answers, only when the api answers. The start polls for
+540 s.
+
+The stack runs no migrations and no `setup_onyx`
+(`SKIP_SETUP_ONYX_ON_STARTUP`): the layers did that once for every stack of
+the revision. The egress gateway puts the project's `anthropic-api-key` in
+the api's calls to Anthropic. The key does not go into the actor. Because
+of that https rule, holos-api mounts the egress gateway's trust bundle and
+sets `REQUESTS_CA_BUNDLE`, `SSL_CERT_FILE` and their kin to it in every
+container, as `deployment/fly` sets `REQUESTS_CA_BUNDLE` by hand.
+
+#### Credentials
+
+The `api` and `mcp` containers take the secret `onyx-member` of the data
+layer: member credentials of the layer's Postgres, Valkey, bucket and
+OpenSearch, in the names that Onyx reads. A stack takes only a secret that
+the layer gives to the role `stack`. The data layer gives its owner secret
+`onyx` to the `workers` role only, so no stack gets the owner credentials.
+
+`onyx-data` does not give `onyx-member` yet. That is the next item of the
+Holos API ("Give stacks member credentials, not the layer owner's"). Until
+it lands, holos-api refuses to create an `onyx-app` stack, because no
+listed layer gives the secret.
+
+#### Sign-in
+
+`ONYX_TRUSTED_IDENTITY_HEADER=X-Auth-Request-Email` and
+`ONYX_TRUSTED_NAME_HEADER=X-Auth-Request-Preferred-Username` are set on
+`app` and `api`. The api reads the headers, and nginx sends the login page
+to the api's trusted header sign-in. The
+platform's gate signs the person in, removes the client's copies of the
+`X-Auth-Request-*` headers, and sets them. The gate must be the only path
+to the stack: a request that goes around it can claim any email and become
+that user. holos-api serves the stack's URI,
+`https://<stack>-<project>.<zone>`, through the gate only. The gate is a
+later item of the Holos API. Until it lands, nothing serves the URI, and a
+stack is reached only at its in-project name from inside the cluster.
 
 ### Differences from deployment/fly
 
