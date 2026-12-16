@@ -19,10 +19,7 @@
 # alembic and setup_onyx once for every stack of the revision. It takes the
 # secret onyx-member of the data layer, the member credentials of the
 # layer's Postgres, Valkey, bucket and OpenSearch, which the layer gives to
-# the role stack. It never takes the owner secret onyx. The data layer gives
-# onyx-member once the item "Give stacks member credentials, not the layer
-# owner's" lands; until then holos-api refuses to create a stack of this
-# kind, since no listed layer gives the secret.
+# the role stack. It never takes the owner secret onyx.
 #
 # Sign-in is by trusted header: the platform's gate in front of the stack
 # signs the person in, strips the client's copies of X-Auth-Request-*, and
@@ -188,8 +185,8 @@ spec:
           value: "1"
         - name: DISABLE_TELEMETRY
           value: "true"
-  # The member credentials of the data layer, in the names Onyx reads. The
-  # data layer gives them to the role stack (a later item).
+  # The member credentials of the data layer, in the names Onyx reads,
+  # which the data layer gives to the role stack.
   secretsTaken:
     - name: onyx-member
       sourceRole: data

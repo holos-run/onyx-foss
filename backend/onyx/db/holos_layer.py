@@ -1,6 +1,10 @@
 """Database operations of a Holos persistence layer's setup and watch
 (onyx.holos_layer_setup, onyx.holos_layer_members, onyx.holos_layer_watch)."""
 
+import base64
+import hashlib
+import hmac
+import os
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -89,6 +93,75 @@ def role_exists(db_session: Session, role: str) -> bool:
             text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}
         ).scalar()
     )
+
+
+def can_create_roles(db_session: Session) -> bool:
+    """Whether the session's user may make roles: the owner of a Holos API
+    layer's Postgres has CREATEROLE, so the layer's setup makes its members'
+    role; a platform that makes the role itself gives the owner none."""
+    return bool(
+        db_session.execute(
+            text("SELECT rolcreaterole FROM pg_roles WHERE rolname = current_user")
+        ).scalar()
+    )
+
+
+def administers_role(db_session: Session, role: str) -> bool:
+    """Whether the session's user holds ADMIN OPTION on role, as the user that
+    made it does on PostgreSQL 16 and later."""
+    return bool(
+        db_session.execute(
+            text("SELECT pg_has_role(current_user, :r, 'MEMBER WITH ADMIN OPTION')"),
+            {"r": role},
+        ).scalar()
+    )
+
+
+# The iterations of a SCRAM-SHA-256 verifier, PostgreSQL's default.
+SCRAM_ITERATIONS = 4096
+
+
+def scram_sha256_verifier(
+    password: str, salt: bytes | None = None, iterations: int = SCRAM_ITERATIONS
+) -> str:
+    """The SCRAM-SHA-256 verifier of password, as PostgreSQL stores it
+    (RFC 5803), so that the password itself never reaches the server's
+    statement, its log or pg_stat_activity. The layer's generated passwords
+    are letters and digits, which SASLprep leaves as they are."""
+    salt = salt if salt is not None else os.urandom(16)
+    salted = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
+    client_key = hmac.new(salted, b"Client Key", hashlib.sha256).digest()
+    stored_key = hashlib.sha256(client_key).digest()
+    server_key = hmac.new(salted, b"Server Key", hashlib.sha256).digest()
+
+    def b64(b: bytes) -> str:
+        return base64.b64encode(b).decode()
+
+    return f"SCRAM-SHA-256${iterations}:{b64(salt)}${b64(stored_key)}:{b64(server_key)}"
+
+
+def put_member_role_statement(role: str, password: str, create: bool) -> str:
+    """CREATE or ALTER the members' login role, with no privilege of its own:
+    no CREATEDB, CREATEROLE, REPLICATION or BYPASSRLS, and NOINHERIT. The
+    grants of member_grant_statements follow. The verifier holds only
+    base64's characters, '$' and ':', so it is a safe literal."""
+    verb = "CREATE ROLE" if create else "ALTER ROLE"
+    return (
+        f"{verb} {_quote_ident(role)} WITH LOGIN NOINHERIT NOCREATEDB "
+        f"NOCREATEROLE NOREPLICATION NOBYPASSRLS "
+        f"PASSWORD '{scram_sha256_verifier(password)}'"
+    )
+
+
+def put_member_role(
+    db_session: Session, role: str, password: str, create: bool
+) -> None:
+    """Run put_member_role_statement as the session's user, the owner. The
+    verifier's colons are escaped, since text() reads :name as a bind
+    parameter."""
+    statement = put_member_role_statement(role, password, create)
+    db_session.execute(text(statement.replace(":", "\\:")))
+    db_session.commit()
 
 
 def connected_as(db_session: Session, role: str) -> bool:

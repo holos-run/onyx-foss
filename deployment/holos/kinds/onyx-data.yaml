@@ -13,7 +13,12 @@
 #     the layers above reach it at its in-project name, which the secret
 #     onyx gives as OPENSEARCH_HOST, on port 80, over HTTP.
 #   - the secret onyx, which only the workers layer above takes: the owner
-#     connection of each data service and OpenSearch, in Onyx's names.
+#     connection of each data service and OpenSearch, in Onyx's names, and
+#     the members' user names and passwords (HOLOS_MEMBER_*), from which the
+#     workers' setup makes the members at each start.
+#   - the secret onyx-member, which every onyx-app stack takes: the same
+#     connection as the members, never as the owner. One secret for every
+#     stack of the layer: the stacks share the layer's data by design.
 #
 # A layer is ready when app's probe answers, which nginx answers once
 # OpenSearch's security plugin answers, and the data services are ready.
@@ -129,8 +134,8 @@ spec:
   # What the workers layer above gets, in the names Onyx reads
   # (backend/onyx/configs/app_configs.py). Every key reaches every container
   # that takes the secret. It holds the owner credentials of each data
-  # service, so only the workers role takes it; no stack does. Scoped
-  # credentials for stacks are a later item.
+  # service, so only the workers role takes it; no stack does. The stacks
+  # take onyx-member, below.
   secretsGiven:
     - name: onyx
       description: The owner connection of the layer's Postgres, Valkey, bucket and OpenSearch, and the secret that signs Onyx's tokens.
@@ -189,6 +194,77 @@ spec:
           valueFrom: {generated: opensearch-admin-password}
         # Signs Onyx's tokens; every stack of the layer shares it, as they
         # share the users table.
+        - name: USER_AUTH_SECRET
+          valueFrom: {generated: user-auth-secret}
+        # The members (backend/onyx/holos_layer_members.py). The setup,
+        # as the owner, makes the PostgreSQL role onyx_member, which the
+        # owner's CREATEROLE allows, and grants it DML alone; and makes
+        # the OpenSearch user onyx_member, limited to Onyx's documents.
+        # Then the background's workers drop to these credentials
+        # (backend/scripts/holos_layer_background.sh). No HOLOS_MEMBER_S3_*:
+        # the bucket's own user may use this one bucket alone already.
+        - name: HOLOS_MEMBER_POSTGRES_USER
+          value: onyx_member
+        - name: HOLOS_MEMBER_POSTGRES_PASSWORD
+          valueFrom: {generated: member-postgres-password}
+        - name: HOLOS_MEMBER_OPENSEARCH_USERNAME
+          value: onyx_member
+        - name: HOLOS_MEMBER_OPENSEARCH_PASSWORD
+          valueFrom: {generated: member-opensearch-password}
+    # What each onyx-app stack gets: the connection of onyx's, as the
+    # members. holos-api refuses a secret given to stacks that holds the
+    # owner's login of the Postgres (its username, password or uri). A
+    # member reads and changes the layer's data, which the stacks share,
+    # but cannot change the schema, an index, the bucket or who may reach
+    # them. The Valkey user is the layer's one user, which may run no admin
+    # command. The stack's api and mcp wait for the grants
+    # (onyx.holos_layer_grant_wait) before they serve.
+    - name: onyx-member
+      description: The member connection of the layer's Postgres, Valkey, bucket and OpenSearch, and the secret that signs Onyx's tokens.
+      takerRoles: [stack]
+      values:
+        - name: POSTGRES_HOST
+          valueFrom: {dataService: {name: db, key: host}}
+        - name: POSTGRES_PORT
+          valueFrom: {dataService: {name: db, key: port}}
+        - name: POSTGRES_DB
+          valueFrom: {dataService: {name: db, key: database}}
+        - name: POSTGRES_USER
+          value: onyx_member
+        - name: POSTGRES_PASSWORD
+          valueFrom: {generated: member-postgres-password}
+        - name: DATABASE_CA_PEM
+          valueFrom: {dataService: {name: db, key: ca.crt}}
+        - name: REDIS_HOST
+          valueFrom: {dataService: {name: cache, key: host}}
+        - name: REDIS_PORT
+          valueFrom: {dataService: {name: cache, key: port}}
+        - name: REDIS_PASSWORD
+          valueFrom: {dataService: {name: cache, key: password}}
+        - name: REDIS_CA_PEM
+          valueFrom: {dataService: {name: cache, key: ca.crt}}
+        - name: FILE_STORE_BACKEND
+          value: s3
+        - name: S3_ENDPOINT_URL
+          valueFrom: {dataService: {name: files, key: endpoint}}
+        - name: S3_AWS_ACCESS_KEY_ID
+          valueFrom: {dataService: {name: files, key: AWS_ACCESS_KEY_ID}}
+        - name: S3_AWS_SECRET_ACCESS_KEY
+          valueFrom: {dataService: {name: files, key: AWS_SECRET_ACCESS_KEY}}
+        - name: S3_FILE_STORE_BUCKET_NAME
+          valueFrom: {dataService: {name: files, key: BUCKET_NAME}}
+        - name: AWS_REGION_NAME
+          valueFrom: {dataService: {name: files, key: AWS_REGION}}
+        - name: OPENSEARCH_HOST
+          valueFrom: {layerHost: true}
+        - name: OPENSEARCH_REST_API_PORT
+          value: "80"
+        - name: OPENSEARCH_USE_SSL
+          value: "false"
+        - name: OPENSEARCH_ADMIN_USERNAME
+          value: onyx_member
+        - name: OPENSEARCH_ADMIN_PASSWORD
+          valueFrom: {generated: member-opensearch-password}
         - name: USER_AUTH_SECRET
           valueFrom: {generated: user-auth-secret}
   readiness:

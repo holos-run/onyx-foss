@@ -2,6 +2,9 @@
 no-auth migration's trigger function runs with the owner's rights while it
 exists, and a member's sign-up is checked and rolled back."""
 
+import base64
+import hashlib
+import hmac
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -570,3 +573,150 @@ def test_members_may_lock_search_settings_rows_but_not_write_them() -> None:
             f'GRANT UPDATE ("id") ON TABLE public."search_settings" TO "{role}"'
         )
         assert revoke < grant
+
+
+# --- The members' role that the owner makes (Holos API) ---------------------
+
+
+def test_scram_verifier_answers_the_rfc_7677_exchange() -> None:
+    # RFC 7677, section 3: the user's password is "pencil". The server checks
+    # the client's proof with StoredKey alone, and signs with ServerKey.
+    salt = base64.b64decode("W22ZaJ0SNY7soEsUEjb6gQ==")
+    verifier = holos_layer.scram_sha256_verifier("pencil", salt=salt)
+    method, rest = verifier.split("$", 1)
+    params, keys = rest.split("$")
+    iterations, salt_b64 = params.split(":")
+    stored_key, server_key = (base64.b64decode(k) for k in keys.split(":"))
+    assert (method, iterations, salt_b64) == (
+        "SCRAM-SHA-256",
+        "4096",
+        "W22ZaJ0SNY7soEsUEjb6gQ==",
+    )
+    nonce = "rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0"
+    auth_message = ",".join(
+        (
+            "n=user,r=rOprNGfwEbeRWgbNEkqO",
+            f"r={nonce},s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096",
+            f"c=biws,r={nonce}",
+        )
+    ).encode()
+    proof = base64.b64decode("dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=")
+    signature = hmac.new(stored_key, auth_message, hashlib.sha256).digest()
+    client_key = bytes(a ^ b for a, b in zip(proof, signature, strict=True))
+    assert hashlib.sha256(client_key).digest() == stored_key
+    assert (
+        base64.b64encode(hmac.new(server_key, auth_message, hashlib.sha256).digest())
+        == b"6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4="
+    )
+
+
+def test_member_role_statement_has_no_privilege_and_no_password() -> None:
+    for create, verb in ((True, "CREATE ROLE"), (False, "ALTER ROLE")):
+        statement = holos_layer.put_member_role_statement(_ROLE, "pw0123", create)
+        assert statement.startswith(f'{verb} "onyx_member" WITH LOGIN NOINHERIT ')
+        for word in ("NOCREATEDB", "NOCREATEROLE", "NOREPLICATION", "NOBYPASSRLS"):
+            assert word in statement
+        assert "PASSWORD 'SCRAM-SHA-256$4096:" in statement
+        assert "pw0123" not in statement
+
+
+def test_put_member_role_binds_no_parameter_and_commits() -> None:
+    db_session = MagicMock()
+    holos_layer.put_member_role(db_session, _ROLE, "pw0123", create=True)
+
+    clause = db_session.execute.call_args.args[0]
+    assert clause._bindparams == {}
+    assert "PASSWORD 'SCRAM-SHA-256$4096:" in clause.text.replace("\\:", ":")
+    db_session.commit.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "createrole,exists,admin,expected",
+    [
+        # The Holos API: the owner makes the role, then sets its password.
+        (True, False, False, "create"),
+        (True, True, True, "alter"),
+        # A role the owner did not make, or a platform that makes the role.
+        (True, True, False, None),
+        (False, False, False, None),
+        (False, True, True, None),
+    ],
+)
+def test_put_postgres_member_role(
+    createrole: bool, exists: bool, admin: bool, expected: str | None
+) -> None:
+    db_session = MagicMock()
+    with (
+        patch(f"{_MOD}.can_create_roles", return_value=createrole),
+        patch(f"{_MOD}.role_exists", return_value=exists),
+        patch(f"{_MOD}.administers_role", return_value=admin),
+        patch(f"{_MOD}.put_member_role") as put,
+        patch(f"{_MOD}.logger"),
+    ):
+        done = holos_layer_members.put_postgres_member_role(db_session, _ROLE, "pw")
+
+    assert done is (expected is not None)
+    if expected is None:
+        put.assert_not_called()
+    else:
+        put.assert_called_once_with(
+            db_session, _ROLE, "pw", create=expected == "create"
+        )
+
+
+def test_postgres_member_step_makes_the_role_before_the_grants() -> None:
+    db_session = MagicMock()
+    calls = MagicMock()
+    calls.as_owner.return_value = False
+    with (
+        patch(f"{_MOD}.role_exists", return_value=True),
+        patch(f"{_MOD}.connected_as", return_value=False),
+        patch(f"{_MOD}.put_postgres_member_role", calls.put),
+        patch(f"{_MOD}.grant_member_role", calls.grant),
+        patch(f"{_MOD}.run_no_auth_migration_as_owner", calls.as_owner),
+        patch(f"{_MOD}.logger"),
+    ):
+        holos_layer_members.ensure_postgres_member(db_session, _ROLE, "pw")
+
+    assert [name for name, _, _ in calls.mock_calls if "." not in name] == [
+        "put",
+        "as_owner",
+        "grant",
+    ]
+    calls.put.assert_called_once_with(db_session, _ROLE, "pw")
+
+
+def test_postgres_member_step_refuses_the_members_own_connection() -> None:
+    with (
+        patch(f"{_MOD}.connected_as", return_value=True),
+        patch(f"{_MOD}.put_postgres_member_role") as put,
+        pytest.raises(holos_layer_members.LayerMembersError),
+    ):
+        holos_layer_members.ensure_postgres_member(MagicMock(), _ROLE, "pw")
+    put.assert_not_called()
+
+
+def test_a_holos_api_layer_gives_no_s3_member() -> None:
+    steps = _run_ensure_layer_members(
+        _patch_layer(
+            None,
+            _ROLE,
+            "pg-secret",
+            HOLOS_MEMBER_S3_ACCESS_KEY_ID=None,
+            HOLOS_MEMBER_S3_SECRET_ACCESS_KEY=None,
+        )
+    )
+
+    assert _step_names(steps) == ["postgres", "opensearch"]
+    assert steps.postgres.call_args.args[1:] == (_ROLE, "pg-secret")
+
+
+def test_half_an_s3_member_is_refused() -> None:
+    with pytest.raises(holos_layer_members.LayerMembersError) as raised:
+        _run_ensure_layer_members(
+            _patch_layer(
+                None, _ROLE, "pg-secret", HOLOS_MEMBER_S3_SECRET_ACCESS_KEY=None
+            )
+        )
+
+    assert "HOLOS_MEMBER_S3_SECRET_ACCESS_KEY" in str(raised.value)
