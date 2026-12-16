@@ -23,6 +23,12 @@ COPY data/nginx/app.conf.template \
      data/nginx/mcp_upstream.conf.inc.template \
      /tmp/onyx-nginx/
 
+# Sign-in behind the Holos gate, off unless ONYX_TRUSTED_IDENTITY_HEADER is set
+# when the container starts: nginx's /docker-entrypoint.sh runs the script in
+# /docker-entrypoint.d/, which fills the include. See ../README.md.
+COPY fly/nginx/trusted-header.conf.inc /etc/nginx/onyx/trusted-header.conf.inc
+COPY fly/nginx/40-onyx-trusted-header.sh /docker-entrypoint.d/40-onyx-trusted-header.sh
+
 # The same substitution as data/nginx/run-nginx.sh with MCP_SERVER_ENABLED=true.
 # The webhook routes are left out: no webhook server runs, and they name a
 # resolver (127.0.0.11) that only Docker has.
@@ -43,8 +49,15 @@ RUN sed -i 's/^user .*/user root;/' /etc/nginx/nginx.conf && \
     envsubst '$ONYX_MCP_SERVER_HOST' < mcp_upstream.conf.inc.template > /etc/nginx/conf.d/mcp_upstream.conf.inc && \
     envsubst '$ONYX_MCP_SERVER_HOST' < mcp.conf.inc.template > /etc/nginx/conf.d/mcp.conf.inc && \
     echo "# No webhook server runs in a fly deploy." > /etc/nginx/conf.d/webhook.conf.inc && \
+    sed -i 's|^\( *\)include /etc/nginx/conf.d/webhook.conf.inc;|&\n\1include /etc/nginx/conf.d/trusted_header.conf.inc;|' /etc/nginx/conf.d/app.conf && \
+    grep -q 'include /etc/nginx/conf.d/trusted_header.conf.inc;' /etc/nginx/conf.d/app.conf && \
+    echo "# Trusted header sign-in is off (ONYX_TRUSTED_IDENTITY_HEADER is unset)." > /etc/nginx/conf.d/trusted_header.conf.inc && \
+    chmod 0755 /docker-entrypoint.d/40-onyx-trusted-header.sh && \
     rm -rf /tmp/onyx-nginx && \
     nginx -t && \
+    cp /etc/nginx/onyx/trusted-header.conf.inc /etc/nginx/conf.d/trusted_header.conf.inc && \
+    nginx -t && \
+    echo "# Trusted header sign-in is off (ONYX_TRUSTED_IDENTITY_HEADER is unset)." > /etc/nginx/conf.d/trusted_header.conf.inc && \
     test "$(stat -c %u /var/cache/nginx/client_temp)" = 0
 
 EXPOSE 80

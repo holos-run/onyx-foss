@@ -54,6 +54,12 @@
   # machines-api mounts the egress gateway's trust bundle and sets SSL_CERT_FILE;
   # Python's requests reads only its own variable.
   REQUESTS_CA_BUNDLE = '/machines-egress-trust/trust-bundle.pem'
+  # Sign-in behind the Holos gate (README.md): off. Turn it on only when the
+  # gate, which strips client copies of these headers, is the only path to the
+  # preview. Both reach every container: the api reads the headers, and the
+  # nginx sends the login page to the api's trusted header sign-in.
+  # ONYX_TRUSTED_IDENTITY_HEADER = 'X-Auth-Request-Email'
+  # ONYX_TRUSTED_NAME_HEADER = 'X-Auth-Request-Preferred-Username'
 
 [http_service]
   internal_port = 80

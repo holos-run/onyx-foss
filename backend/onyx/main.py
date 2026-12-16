@@ -46,6 +46,7 @@ from onyx.configs.app_configs import (
     OAUTH_CLIENT_ID,
     OAUTH_CLIENT_SECRET,
     OAUTH_ENABLED,
+    ONYX_TRUSTED_IDENTITY_HEADER,
     POSTGRES_API_SERVER_POOL_OVERFLOW,
     POSTGRES_API_SERVER_POOL_SIZE,
     POSTGRES_API_SERVER_READ_ONLY_POOL_OVERFLOW,
@@ -75,6 +76,7 @@ from onyx.server.auth.captcha_api import CaptchaCookieMiddleware, LoginCaptchaMi
 from onyx.server.auth.captcha_api import router as captcha_router
 from onyx.server.auth.magic_link_api import router as magic_link_router
 from onyx.server.auth.mobile import router as mobile_auth_router
+from onyx.server.auth.trusted_header_api import router as trusted_header_router
 from onyx.server.auth_check import check_router_auth
 from onyx.server.documents.cc_pair import router as cc_pair_router
 from onyx.server.documents.connector import router as connector_router
@@ -736,6 +738,11 @@ def get_application(lifespan_override: Lifespan | None = None) -> FastAPI:
     # Sign in with a link sent by email. Off unless MAGIC_LINK_ENABLED.
     if MAGIC_LINK_ENABLED:
         include_auth_router_with_prefix(application, magic_link_router)
+
+    # Sign in the person a trusted proxy names in a header (fork patch,
+    # deployment/fly/README.md). Off unless ONYX_TRUSTED_IDENTITY_HEADER.
+    if ONYX_TRUSTED_IDENTITY_HEADER:
+        include_auth_router_with_prefix(application, trusted_header_router)
 
     # Env-credential Google login rides alongside provider rows when OAuth
     # credentials are configured.
