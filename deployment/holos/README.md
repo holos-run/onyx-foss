@@ -182,10 +182,24 @@ OpenSearch, in the names that Onyx reads. A stack takes only a secret that
 the layer gives to the role `stack`. The data layer gives its owner secret
 `onyx` to the `workers` role only, so no stack gets the owner credentials.
 
-`onyx-data` does not give `onyx-member` yet. That is the next item of the
-Holos API ("Give stacks member credentials, not the layer owner's"). Until
-it lands, holos-api refuses to create an `onyx-app` stack, because no
-listed layer gives the secret.
+The members are those of `deployment/fly` ("What a member can do"), made
+the same way: holos-api generates the passwords as the data layer's
+generated values, the data layer gives them to the workers in `onyx` as
+`HOLOS_MEMBER_*`, and the background's setup, as the owner, makes the
+members at each start, then runs its workers with their credentials.
+`onyx-member` is one secret for every stack of the layer, not one per stack.
+
+| Service | Member | Made by |
+| --- | --- | --- |
+| PostgreSQL | `onyx_member`: DML on Onyx's tables, no DDL | the setup, with the owner's `CREATEROLE`, which the platform's graph gives |
+| OpenSearch | `onyx_member`: Onyx's documents, no index or security admin | the setup, as `admin` |
+| Bucket | the bucket's own user, limited to the one bucket | holos-api, with the bucket |
+| Valkey | the instance's one user, without `@admin` commands | the platform's graph |
+
+holos-api refuses a secret given to stacks that holds the owner's login of
+a Postgres. The PostgreSQL step needs the backend image of the fork's
+`holos` branch that makes the role itself (`put_postgres_member_role`): an
+older image waits for a role that nobody makes, and the layer fails.
 
 #### Sign-in
 
@@ -207,8 +221,10 @@ stack is reached only at its in-project name from inside the cluster.
   RustFS, OpenSearch and the background are three apps.
 - The bucket is in the project's RustFS that holos-api runs. The layer has
   no RustFS of its own.
-- The layer does not give the `HOLOS_MEMBER_*` keys. The setup does not
-  scope credentials for members, and the workers use the owner's
-  credentials of each data service. Stacks do not get them.
+- The setup makes the members' PostgreSQL role itself, where on fly the
+  platform makes it. The layer gives no `HOLOS_MEMBER_S3_*`: RustFS's admin
+  API is holos-api's alone, and the bucket's user is scoped already.
+- Valkey's user refuses `@admin` commands, but not `FLUSHALL`, `FLUSHDB`,
+  `KEYS` and the others that the fly layer's ACL refuses.
 - `REQUESTS_CA_BUNDLE` and its kin point at the egress gateway's trust
   bundle, which holos-api mounts in the actor.

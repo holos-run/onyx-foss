@@ -7,10 +7,13 @@ gets credentials scoped to the layer's data, so the branch code a preview runs
 can read and change the shared data but cannot drop the schema, delete the
 bucket or an index, or change who may reach them.
 
-The platform makes the PostgreSQL role (a CloudNativePG managed role) and
-generates every member password. The background, which holds the owner-level
-credentials and the members' passwords (the HOLOS_MEMBER_* secrets), makes the
-rest at each start, after `alembic upgrade head` and setup_onyx:
+The platform generates every member password. On fly the platform makes the
+PostgreSQL role too (a CloudNativePG managed role). On the Holos API the
+database's owner has CREATEROLE, and the background makes the role itself,
+with a SCRAM verifier of the password, and sets the password again at each
+start. The background, which holds the owner-level credentials and the
+members' passwords (the HOLOS_MEMBER_* secrets), makes the rest at each start,
+after `alembic upgrade head` and setup_onyx:
 
 - PostgreSQL: DML on Onyx's tables and sequences in the public schema, also
   for those a later migration makes, and no DDL: no CREATE on the schema, and
@@ -22,7 +25,9 @@ rest at each start, after `alembic upgrade head` and setup_onyx:
   execute the function, so a member cannot put it on a table of its own.
 - RustFS: a user whose one policy allows the objects of Onyx's bucket and
   nothing else, and denies every admin and STS action, so it cannot change
-  its own key or mint another.
+  its own key or mint another. Off when the layer gives no
+  HOLOS_MEMBER_S3_*: on the Holos API the bucket's own user is scoped so
+  already, and the layer has no root key.
 - OpenSearch: an internal user whose one role reads and writes the documents
   of Onyx's indexes and reads the cluster's state, with no index, cluster or
   security admin. The layer's nginx refuses the security plugin's REST API to
@@ -88,11 +93,14 @@ from onyx.configs.app_configs import (
 from onyx.configs.connection_urls import parse_postgres_url
 from onyx.db.holos_layer import (
     NO_AUTH_MIGRATION_FUNCTION,
+    administers_role,
+    can_create_roles,
     connected_as,
     create_user_and_roll_back,
     grant_member_role,
     is_lock_not_available,
     member_engine,
+    put_member_role,
     restrict_writer_role,
     role_exists,
     run_no_auth_migration_as_owner,
@@ -149,10 +157,41 @@ class LayerMembersError(RuntimeError):
 # --- PostgreSQL -------------------------------------------------------------
 
 
-def ensure_postgres_member(db_session: Session, role: str) -> None:
-    """Grant `role`, which the platform makes, DML on Onyx's tables, and make
-    the no-auth migration's trigger function run with the owner's rights, so
-    that a member's first sign-up completes."""
+def put_postgres_member_role(db_session: Session, role: str, password: str) -> bool:
+    """Make `role` with `password`, or set its password again, when the owner
+    may: it has CREATEROLE, and holds ADMIN OPTION on a role that exists, as
+    the user that made it does. Returns whether it did. A role the platform
+    made is left as it is."""
+    if not can_create_roles(db_session):
+        return False
+    if not role_exists(db_session, role):
+        put_member_role(db_session, role, password, create=True)
+        logger.notice("The layer's members' PostgreSQL role is made: %s.", role)
+        return True
+    if administers_role(db_session, role):
+        put_member_role(db_session, role, password, create=False)
+        return True
+    logger.warning(
+        "The members' PostgreSQL role %s exists and the owner did not make "
+        "it; its password is left as it is.",
+        role,
+    )
+    return False
+
+
+def ensure_postgres_member(
+    db_session: Session, role: str, password: str | None = None
+) -> None:
+    """Make `role` with `password` when the owner may (put_postgres_member_role),
+    or wait for the platform to make it; then grant it DML on Onyx's tables,
+    and make the no-auth migration's trigger function run with the owner's
+    rights, so that a member's first sign-up completes."""
+    if connected_as(db_session, role):
+        raise LayerMembersError(
+            "The background connects as the members' role; it needs the owner's."
+        )
+    if password:
+        put_postgres_member_role(db_session, role, password)
     deadline = time.monotonic() + ROLE_WAIT_SECONDS
     while not role_exists(db_session, role):
         if time.monotonic() > deadline:
@@ -161,10 +200,6 @@ def ensure_postgres_member(db_session: Session, role: str) -> None:
             )
         db_session.rollback()
         time.sleep(5)
-    if connected_as(db_session, role):
-        raise LayerMembersError(
-            "The background connects as the members' role; it needs the owner's."
-        )
     # Before the grants: a preview waits for them (onyx.holos_layer_grant_wait),
     # so none starts while the function still runs with the member's rights.
     if run_no_auth_migration_as_owner(db_session):
@@ -553,12 +588,18 @@ def ensure_layer_members(db_session: Session) -> None:
             "since its service makes it."
         )
     managed = managed_postgres()
+    # The bucket's members' user is the layer's to make only when it gives
+    # one: on the Holos API the bucket's own user is scoped to the bucket.
+    s3 = bool(HOLOS_MEMBER_S3_ACCESS_KEY_ID or HOLOS_MEMBER_S3_SECRET_ACCESS_KEY)
     required = [
-        ("HOLOS_MEMBER_S3_ACCESS_KEY_ID", HOLOS_MEMBER_S3_ACCESS_KEY_ID),
-        ("HOLOS_MEMBER_S3_SECRET_ACCESS_KEY", HOLOS_MEMBER_S3_SECRET_ACCESS_KEY),
         ("HOLOS_MEMBER_OPENSEARCH_USERNAME", HOLOS_MEMBER_OPENSEARCH_USERNAME),
         ("HOLOS_MEMBER_OPENSEARCH_PASSWORD", HOLOS_MEMBER_OPENSEARCH_PASSWORD),
     ]
+    if s3:
+        required = [
+            ("HOLOS_MEMBER_S3_ACCESS_KEY_ID", HOLOS_MEMBER_S3_ACCESS_KEY_ID),
+            ("HOLOS_MEMBER_S3_SECRET_ACCESS_KEY", HOLOS_MEMBER_S3_SECRET_ACCESS_KEY),
+        ] + required
     if not managed:
         required = [
             ("HOLOS_MEMBER_POSTGRES_USER", HOLOS_MEMBER_POSTGRES_USER),
@@ -571,18 +612,23 @@ def ensure_layer_members(db_session: Session) -> None:
             + ", ".join(missing)
             + "."
         )
-    if not (
-        HOLOS_MEMBER_S3_ACCESS_KEY_ID
-        and HOLOS_MEMBER_S3_SECRET_ACCESS_KEY
-        and HOLOS_MEMBER_OPENSEARCH_USERNAME
-        and HOLOS_MEMBER_OPENSEARCH_PASSWORD
-    ):
+    if not (HOLOS_MEMBER_OPENSEARCH_USERNAME and HOLOS_MEMBER_OPENSEARCH_PASSWORD):
         raise RuntimeError("Bug: every member variable is set past the check above.")
     if managed:
         ensure_managed_postgres_member(db_session, MANAGED_WRITER_ROLE)
     elif HOLOS_MEMBER_POSTGRES_USER:  # always set here, by the check above
-        ensure_postgres_member(db_session, HOLOS_MEMBER_POSTGRES_USER)
-    ensure_s3_member(HOLOS_MEMBER_S3_ACCESS_KEY_ID, HOLOS_MEMBER_S3_SECRET_ACCESS_KEY)
+        ensure_postgres_member(
+            db_session, HOLOS_MEMBER_POSTGRES_USER, HOLOS_MEMBER_POSTGRES_PASSWORD
+        )
+    if HOLOS_MEMBER_S3_ACCESS_KEY_ID and HOLOS_MEMBER_S3_SECRET_ACCESS_KEY:
+        ensure_s3_member(
+            HOLOS_MEMBER_S3_ACCESS_KEY_ID, HOLOS_MEMBER_S3_SECRET_ACCESS_KEY
+        )
+    else:
+        logger.notice(
+            "The layer gives no members' RustFS user: its bucket's own user "
+            "is scoped to the bucket."
+        )
     ensure_opensearch_member(
         HOLOS_MEMBER_OPENSEARCH_USERNAME, HOLOS_MEMBER_OPENSEARCH_PASSWORD
     )
