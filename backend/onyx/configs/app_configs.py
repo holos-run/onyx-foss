@@ -403,6 +403,17 @@ MAGIC_LINK_ENABLED = os.environ.get("MAGIC_LINK_ENABLED", "").lower() == "true"
 # enough that a forwarded or leaked email is soon useless.
 MAGIC_LINK_TOKEN_PREFIX = "magic_link:"
 MAGIC_LINK_TTL_SECONDS = 15 * 60
+# Sign in the person that a trusted proxy names in a request header (a fork
+# patch, deployment/fly/README.md). The name of the header that holds the
+# person's email, such as X-Auth-Request-Email. Off when unset. Safe only when a
+# proxy that strips any client-sent copy of the header is the only path to the
+# app: anyone who can reach the app without that proxy can sign in as anyone.
+ONYX_TRUSTED_IDENTITY_HEADER = (
+    os.environ.get("ONYX_TRUSTED_IDENTITY_HEADER") or ""
+).strip()
+# Optional: the header with the person's user name, such as
+# X-Auth-Request-Preferred-Username. Used only with the header above.
+ONYX_TRUSTED_NAME_HEADER = (os.environ.get("ONYX_TRUSTED_NAME_HEADER") or "").strip()
 # Deep-link URIs the SSO completion is allowed to 302 to. Defaults to the app's
 # custom scheme; override (comma-separated) to add Universal/App Links later.
 _DEFAULT_MOBILE_REDIRECT_URIS = frozenset({"onyx://auth/callback"})

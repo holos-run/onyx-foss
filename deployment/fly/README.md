@@ -16,7 +16,7 @@ A pull request gets its own web image. See [Images of a pull request](#images-of
 | `layer-opensearch/` | The layer's OpenSearch, app `<layer>-opensearch` (kind `onyx-data`), laid out the same way. |
 | `compose.layer-background.yaml`, `fly.layer-background.toml` | The layer's Celery workers and indexing model server, app `<layer>-background` (kind `onyx-data`). |
 | `app/Dockerfile` | `ghcr.io/holos-run/onyx-app`: the api and mcp image of a preview and of the live app. It is the backend without a browser, with smaller site-packages and the bytecode of the modules it loads at start. See [The app image](#the-app-image). |
-| `nginx/Dockerfile` | `ghcr.io/holos-run/onyx-nginx`: nginx with Onyx's config from `deployment/data/nginx`, rendered for upstreams on `127.0.0.1`. |
+| `nginx/Dockerfile` | `ghcr.io/holos-run/onyx-nginx`: nginx with Onyx's config from `deployment/data/nginx`, rendered for upstreams on `127.0.0.1`, and the switch of [Sign-in behind the Holos gate](#sign-in-behind-the-holos-gate). |
 | `model-server/Dockerfile` | `ghcr.io/holos-run/onyx-model-server`: the model server with CPU torch and the default embedding model in the image. |
 | `../../.github/workflows/holos-images.yml` | Builds the `ghcr.io/holos-run/*` images on a push to `holos` or a `holos-*` branch, tagged with the branch and `sha-<long sha>`: `onyx-nginx`, `onyx-model-server`, `onyx-backend` (`backend/Dockerfile`, target `runtime`), `onyx-app` (`app/Dockerfile`), `onyx-layer-rustfs-nginx` and `onyx-layer-opensearch-nginx` (the `Dockerfile` of `layer-rustfs/` and `layer-opensearch/`). |
 | `../../.github/workflows/holos-pr-images.yml` | Builds `onyx-app` and `onyx-web` for each head of a pull request to `holos`, tagged `sha-<head sha>`. See [Images of a pull request](#images-of-a-pull-request). |
@@ -675,6 +675,76 @@ builds two images from the head commit, not from the merge commit:
 - `onyx-web` holds `web/src/ee`, which is under the Onyx Enterprise License.
   Its license label is `NOASSERTION`, as upstream's web image. The
   Enterprise License permits use for development and testing only.
+
+## Sign-in behind the Holos gate
+
+A preview can sit behind the Holos API's gate: an oauth2-proxy that signs the
+person in through Keycloak and admits only people with a role in the stack's
+project. Onyx then signs that person in too, with no password prompt of its
+own. It is a fork patch, off by default.
+
+The gate strips any client-sent `Authorization`, `Proxy-Authorization` and
+`X-Auth-Request-*` headers. It then sets `X-Auth-Request-Email`,
+`X-Auth-Request-User` and `X-Auth-Request-Preferred-Username` for the person
+it signed in.
+
+| Variable | Read by | Value |
+| --- | --- | --- |
+| `ONYX_TRUSTED_IDENTITY_HEADER` | `api`; `app` (nginx) checks only that it is set | The header with the person's email: `X-Auth-Request-Email`. Unset or blank: off. |
+| `ONYX_TRUSTED_NAME_HEADER` | `api` | Optional. The header with the user name, Keycloak's `preferred_username`: `X-Auth-Request-Preferred-Username`. |
+
+With `ONYX_TRUSTED_IDENTITY_HEADER` set:
+
+1. The nginx sends `/auth/login` and `/auth/signup`, the pages where Onyx's
+   web sends a person with no session, to `/api/auth/trusted-header/login`
+   with the same query, so `next` stays. The script
+   `nginx/40-onyx-trusted-header.sh` turns this on when the container starts.
+   nginx's `/docker-entrypoint.sh` runs it. Without the variable, the nginx
+   serves Onyx's own login page.
+2. The api's `GET /auth/trusted-header/login` reads the email from the header.
+   A missing, empty, repeated or invalid address gets 401. It finds the user,
+   or creates one, as a magic link sign-in does
+   (`UserManager.magic_link_login`): a new user is verified, has a random
+   password that nobody holds, and gets the sign-up defaults. The first user
+   of a layer becomes its admin. A user with no name gets the user name from
+   `ONYX_TRUSTED_NAME_HEADER`, if set and sent once, read as UTF-8. A disabled
+   user gets 403. An invite-only workspace refuses an address it did not
+   invite. A browser that is refused goes to Onyx's `/auth/error` page;
+   other clients get the JSON error.
+3. The api sets Onyx's normal session cookie, as a password sign-in does, and
+   redirects with 302 to `next`. A `next` that is not a path on the same site,
+   such as `//host` or `https://host/`, becomes `/`.
+
+Without the variable, the api has no such route, and nothing reads the
+headers. nginx passes the `X-Auth-Request-*` headers that arrive to the api
+unchanged, and never adds them.
+
+**Trust.** The api believes the header as it is. Turn this on only when the
+gate is the only path to the preview, so no client can send the header
+itself.
+
+- Any path to the app that skips the gate, such as a direct host name, the
+  router or the private network, lets anyone sign in as any user, admin
+  included. Make sure there is none before you turn this on.
+- The previews of a layer share its users. A person who passes the gate signs
+  in to the layer's account with the same email, in every preview of the
+  layer. So Keycloak's emails must be verified. oauth2-proxy refuses an
+  unverified email by default; keep it so.
+- The first user of a layer becomes its admin, as with any sign-up.
+- The switch has no effect until the pin of the preview's `app` (nginx) image
+  moves to a build that has the script. See below.
+
+**Sign-out.** Onyx's sign-out ends the Onyx session, then opens
+`/auth/login`, which signs the person in again at once. To sign out, sign out
+of the gate.
+
+**Turn it on.** Set both variables for the app: in `fly.preview.toml`'s
+`[env]`, where they are commented out, or as fly secrets that the preview's
+kind writes. Each reaches every container, as [The env budget](#the-env-budget)
+says; they add 2 entries to each container, well under 32. `AUTH_TYPE` stays
+`basic`. The nginx image must be a build that has the script: move the pin of
+`app` in `compose.preview.yaml` to an `onyx-nginx` build of a fork commit with
+this patch. A preview needs no schema change and no migration.
 
 ## SKIP_SETUP_ONYX_ON_STARTUP
 

@@ -65,6 +65,9 @@ PUBLIC_ENDPOINT_SPECS = [
     # /redeem is authenticated by the one-time token in its body.
     ("/auth/magic-link/request", {"POST"}),
     ("/auth/magic-link/redeem", {"POST"}),
+    # Sign-in by a trusted proxy's header; mounted only when
+    # ONYX_TRUSTED_IDENTITY_HEADER is set (fork patch).
+    ("/auth/trusted-header/login", {"GET"}),
     ("/users/me", {"GET"}),
     ("/users/me", {"PATCH"}),
     ("/users/{id}", {"GET"}),
