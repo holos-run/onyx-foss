@@ -8,6 +8,12 @@
 # server on 127.0.0.1:9000. background takes the secret onyx of the data
 # layer: the connection of its Postgres, Valkey, bucket and OpenSearch.
 #
+# The background takes the 26 keys of onyx beside the kind's own env and
+# the egress TLS variables, more than the 32 variables Agent Substrate takes
+# in a container's env, so holos-api packs most of them into HOLOS_ENV
+# (holos-run/holos-api, internal/substrate/envpack.go), which its command
+# unpacks before its process.
+#
 # The background runs the layer's one-time setup at each start, before its
 # workers: alembic upgrade head, then python -m onyx.holos_layer_setup
 # (backend/scripts/holos_layer_background.sh). The layer is ready when the
@@ -30,9 +36,15 @@ spec:
     - name: background
       image: ghcr.io/holos-run/onyx-backend:sha-8cfe94860ba00b754fd543c8787aacfe66ddb4dc@sha256:e5b111ca1cf38c3bb78066e116a66e5540e4d47c9903023a7ded9153cbd9fd7e
       dependsOn: [data]
+      # The background takes more than the 32 variables Agent Substrate
+      # takes in a container's env, so holos-api packs the rest into
+      # HOLOS_ENV, which the command unpacks before the script.
       command:
         - /bin/sh
-        - /app/scripts/holos_layer_background.sh
+        - -c
+        - |
+          if [ -n "${HOLOS_ENV:-}" ]; then eval "$HOLOS_ENV"; unset HOLOS_ENV; fi
+          exec /bin/sh /app/scripts/holos_layer_background.sh
       cpu: 1500m
       memory: 4608Mi
       env:

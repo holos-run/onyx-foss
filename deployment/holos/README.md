@@ -91,6 +91,27 @@ holos-api makes one Substrate actor, `layer-<layer>`, with two containers:
 - `indexing`: the model server on `127.0.0.1:9000`. The background uses it
   for indexing and inference.
 
+#### More than 32 variables
+
+Agent Substrate takes at most 32 variables in a container's env, each value
+at most 32 KiB, and has no env from a secret. The background has 42: its 11,
+the 26 keys of `onyx` and the 5 egress TLS variables. The stack's `api` and
+`mcp` have 37 and 38 with the 22 keys of `onyx-member`. For a container of
+more than 32, holos-api packs every variable but `PATH`, `HOME`, `LANG`,
+`LC_ALL`, `TZ`, the TLS variables and names that are not shell identifiers
+into one variable, `HOLOS_ENV`: one line `export NAME='value'` for each
+(holos-run/holos-api, `internal/substrate/envpack.go`). The commands of
+`background`, `api` and `mcp` unpack it first, with
+
+```sh
+if [ -n "${HOLOS_ENV:-}" ]; then eval "$HOLOS_ENV"; unset HOLOS_ENV; fi
+```
+
+`holos_layer_background.sh` runs the same line, so it works with or without
+the kind's wrapper. Every other container has far fewer than 32 and is not
+packed, so its image's own entrypoint needs no change. A new container that
+takes a secret must run the same line before its process, or stay within 32.
+
 The setup makes the Anthropic LLM provider with a placeholder key and the
 `holos.run docs` web connector. The egress gateway replaces the key with
 the project's credential `anthropic-api-key` in `x-api-key`. The key does

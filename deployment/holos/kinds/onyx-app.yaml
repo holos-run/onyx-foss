@@ -77,6 +77,8 @@ spec:
         - -c
         - |
           set -eu
+          # More than 32 variables: holos-api packed most into HOLOS_ENV.
+          if [ -n "${HOLOS_ENV:-}" ]; then eval "$HOLOS_ENV"; unset HOLOS_ENV; fi
           # Onyx writes the PostgreSQL and Valkey CAs to files itself.
           if [ -z "${DATABASE_CA_PEM:-}${POSTGRES_CA_PEM:-}" ]; then
             echo "DATABASE_CA_PEM is not set: the data layer gives it in the secret onyx-member." >&2
@@ -125,6 +127,8 @@ spec:
         - -c
         - |
           set -eu
+          # More than 32 variables: holos-api packed most into HOLOS_ENV.
+          if [ -n "${HOLOS_ENV:-}" ]; then eval "$HOLOS_ENV"; unset HOLOS_ENV; fi
           if [ -z "${DATABASE_CA_PEM:-}${POSTGRES_CA_PEM:-}" ]; then
             echo "DATABASE_CA_PEM is not set: the data layer gives it in the secret onyx-member." >&2
             exit 1
