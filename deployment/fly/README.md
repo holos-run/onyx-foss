@@ -665,8 +665,8 @@ builds two images from the head commit, not from the merge commit:
   index media type, since the build pushes an index. A failed build leaves a
   tag missing, so the head never becomes ready.
 - Both packages are public, so a cluster pulls them and a controller checks
-  them with no credential. A package the workflow makes on its first push
-  starts private and is made public by hand once.
+  them with no credential. If the organization's package settings ever make a
+  new package private, make it public once by hand.
 - The workflow builds only a pull request whose head branch is on this fork.
   It skips a pull request from another repository, so the push credential
   never builds outside code.
