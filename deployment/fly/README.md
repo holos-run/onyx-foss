@@ -785,3 +785,5 @@ documented in the same two `env.template` files, for the same check.
   `org.opencontainers.image.revision` label.
 - Move the `ghcr.io/holos-run/*` images in both compose files to the new
   branch, then pin them by digest once the workflow has published them.
+
+A preview signs its user in on the first page load.
