@@ -1,8 +1,10 @@
 #!/bin/sh
-# The start of the persistence layer's background, the app <layer>-background
-# of kind onyx-data (deployment/fly/compose.layer-background.yaml, which runs
-# it). It lives in the image rather than in the compose file's command, since
-# Agent Substrate refuses a container argument longer than 4096 characters.
+# The start of the layer's background: the app <layer>-background of kind
+# onyx-data on fly (deployment/fly/compose.layer-background.yaml), and the
+# container background of the layer kind onyx-workers on the Holos API
+# (deployment/holos/kinds/onyx-workers.yaml). It lives in the image rather
+# than in a command, since Agent Substrate refuses a container argument
+# longer than 4096 characters.
 set -eu
 # Onyx writes the PostgreSQL and Valkey CAs to files itself.
 # POSTGRES_CA_PEM is the older name of DATABASE_CA_PEM.
