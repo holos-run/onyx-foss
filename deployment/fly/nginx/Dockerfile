@@ -25,8 +25,13 @@ COPY data/nginx/app.conf.template \
 
 # Sign-in behind the Holos gate, off unless ONYX_TRUSTED_IDENTITY_HEADER is set
 # when the container starts: nginx's /docker-entrypoint.sh runs the script in
-# /docker-entrypoint.d/, which fills the include. See ../README.md.
-COPY fly/nginx/trusted-header.conf.inc /etc/nginx/onyx/trusted-header.conf.inc
+# /docker-entrypoint.d/, which puts the http config and the server include in
+# place. The http config uses njs, the image's own module, to encode `next`, so
+# nginx always loads it. See ../README.md.
+COPY fly/nginx/trusted-header.conf \
+     fly/nginx/trusted-header.conf.inc \
+     fly/nginx/trusted-header.js \
+     /etc/nginx/onyx/
 COPY fly/nginx/40-onyx-trusted-header.sh /docker-entrypoint.d/40-onyx-trusted-header.sh
 
 # The same substitution as data/nginx/run-nginx.sh with MCP_SERVER_ENABLED=true.
@@ -42,6 +47,7 @@ COPY fly/nginx/40-onyx-trusted-header.sh /docker-entrypoint.d/40-onyx-trusted-he
 # fails if client_temp does not belong to root.
 # hadolint ignore=SC2016
 RUN sed -i 's/^user .*/user root;/' /etc/nginx/nginx.conf && \
+    sed -i '1i load_module modules/ngx_http_js_module.so;' /etc/nginx/nginx.conf && \
     rm -f /etc/nginx/conf.d/default.conf && \
     cd /tmp/onyx-nginx && \
     envsubst '$ONYX_BACKEND_API_HOST $ONYX_WEB_SERVER_HOST $ONYX_MCP_SERVER_HOST $NGINX_PROXY_CONNECT_TIMEOUT $NGINX_PROXY_SEND_TIMEOUT $NGINX_PROXY_READ_TIMEOUT' \
@@ -55,8 +61,10 @@ RUN sed -i 's/^user .*/user root;/' /etc/nginx/nginx.conf && \
     chmod 0755 /docker-entrypoint.d/40-onyx-trusted-header.sh && \
     rm -rf /tmp/onyx-nginx && \
     nginx -t && \
+    sed 's/ONYX_AUTH_COOKIE_NAME/fastapiusersauth/g' /etc/nginx/onyx/trusted-header.conf > /etc/nginx/conf.d/trusted_header.conf && \
     cp /etc/nginx/onyx/trusted-header.conf.inc /etc/nginx/conf.d/trusted_header.conf.inc && \
     nginx -t && \
+    rm /etc/nginx/conf.d/trusted_header.conf && \
     echo "# Trusted header sign-in is off (ONYX_TRUSTED_IDENTITY_HEADER is unset)." > /etc/nginx/conf.d/trusted_header.conf.inc && \
     test "$(stat -c %u /var/cache/nginx/client_temp)" = 0
 
