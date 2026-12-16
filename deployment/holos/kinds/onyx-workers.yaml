@@ -28,7 +28,7 @@ spec:
   role: workers
   containers:
     - name: background
-      image: ghcr.io/holos-run/onyx-backend:sha-0938fdc3b8b9a6041876f0b31bb0fa8b04f8e439@sha256:771b83baaa74f23802f158257a0fcae6ebd6bfc7b097bc696f6106270eab801a
+      image: ghcr.io/holos-run/onyx-backend:sha-8cfe94860ba00b754fd543c8787aacfe66ddb4dc@sha256:e5b111ca1cf38c3bb78066e116a66e5540e4d47c9903023a7ded9153cbd9fd7e
       dependsOn: [data]
       command:
         - /bin/sh
