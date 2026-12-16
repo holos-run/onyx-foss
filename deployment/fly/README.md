@@ -692,15 +692,32 @@ it signed in.
 | --- | --- | --- |
 | `ONYX_TRUSTED_IDENTITY_HEADER` | `api`; `app` (nginx) checks only that it is set | The header with the person's email: `X-Auth-Request-Email`. Unset or blank: off. |
 | `ONYX_TRUSTED_NAME_HEADER` | `api` | Optional. The header with the user name, Keycloak's `preferred_username`: `X-Auth-Request-Preferred-Username`. |
+| `AUTH_COOKIE_NAME` | `api`; `app` (nginx) | Optional. The name of Onyx's session cookie. Default: `fastapiusersauth`. Set it on both, or not at all: nginx sends a page load without this cookie to the sign-in. Letters, digits and `_` only. |
 
 With `ONYX_TRUSTED_IDENTITY_HEADER` set:
 
-1. The nginx sends `/auth/login` and `/auth/signup`, the pages where Onyx's
-   web sends a person with no session, to `/api/auth/trusted-header/login`
-   with the same query, so `next` stays. The script
+1. The nginx sends a person with no session to the sign-in,
+   `/api/auth/trusted-header/login`. The script
    `nginx/40-onyx-trusted-header.sh` turns this on when the container starts.
    nginx's `/docker-entrypoint.sh` runs it. Without the variable, the nginx
    serves Onyx's own login page.
+   - The first load of a page with no session cookie goes to the sign-in,
+     with the page's path and query in `next` (`_rsc` removed). A page load is
+     a `GET` or `HEAD` with `Sec-Fetch-Mode: navigate`. A client that sends no
+     `Sec-Fetch-Mode` counts when it accepts `text/html` and sends no `RSC`
+     header. Paths under `/api`, `/auth`, `/_next`, `/scim`, `/mcp` and
+     `/.well-known` are not pages. The first load thus shows the page with
+     no reload.
+   - A page load of `/auth/login` or `/auth/signup`, the pages where Onyx's
+     web sends a person with no session, goes to the sign-in with the same
+     query, so `next` stays.
+   - A Next.js client-side fetch of `/auth/login` or `/auth/signup` (an `RSC`
+     header or an `_rsc` query) gets `204`. A fetch cannot complete a
+     sign-in: before this, the page stayed blank until a reload. Next.js loads
+     a URL whose response is not RSC as a document, which then gets the
+     redirect. This covers a session cookie that the api no longer accepts.
+   - nginx encodes `next` with njs, the module that the nginx image ships
+     (`nginx/trusted-header.js`).
 2. The api's `GET /auth/trusted-header/login` reads the email from the header.
    A missing, empty, repeated or invalid address gets 401. It finds the user,
    or creates one, as a magic link sign-in does
