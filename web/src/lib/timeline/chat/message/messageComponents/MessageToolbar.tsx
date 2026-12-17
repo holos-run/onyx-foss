@@ -41,6 +41,7 @@ import { useVoiceStatus } from "@/hooks/useVoiceStatus";
 import { findModelConfigId } from "@/lib/languageModels/options";
 import { getModelIcon } from "@/lib/languageModels/utils";
 import { Section } from "@opal/layouts";
+import { countWords } from "@/lib/timeline/chat/message/wordCount";
 
 interface SourcesButtonProps {
   citations: StreamingCitation[];
@@ -264,6 +265,12 @@ export default function MessageToolbar({
     [messageId, currentFeedback, handleFeedbackChange, modal]
   );
 
+  const wordCount = useMemo(
+    () =>
+      countWords(removeThinkingTokens(getTextContent(rawPackets)) as string),
+    [rawPackets]
+  );
+
   // Hide toolbar while TTS is playing for this message
   if (isTTSActiveForThisMessage) {
     return null;
@@ -321,6 +328,14 @@ export default function MessageToolbar({
             size="xs"
             data-testid="AgentMessage/copy-button"
           />
+          {wordCount > 0 && (
+            <span
+              className="text-text-03 text-xs"
+              data-testid="AgentMessage/word-count"
+            >
+              {t("toolbar.wordCount", { count: wordCount })}
+            </span>
+          )}
           {!incognitoEnabled && (
             <>
               <SelectButton

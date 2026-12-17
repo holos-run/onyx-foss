@@ -12951,7 +12951,8 @@
         },
         "sourcesTag": {
           "label": "ソース"
-        }
+        },
+        "wordCount": "{count, plural, one {# word} other {# words}}"
       },
       "tts": {
         "loadingButton": {
