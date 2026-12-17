@@ -11890,7 +11890,7 @@
         "input": {
           "ariaLabel": "Message input",
           "listeningPlaceholder": "Listening...",
-          "placeholder": "How can I help you today?",
+          "placeholder": "What should we review today?",
           "queuedPlaceholder": "Press up to edit queued messages",
           "searchPlaceholder": "Search connected sources",
           "speakingPlaceholder": "{appName} is speaking..."
