@@ -141,15 +141,37 @@ def scram_sha256_verifier(
 
 
 def put_member_role_statement(role: str, password: str, create: bool) -> str:
-    """CREATE or ALTER the members' login role, with no privilege of its own:
-    no CREATEDB, CREATEROLE, REPLICATION or BYPASSRLS, and NOINHERIT. The
-    grants of member_grant_statements follow. The verifier holds only
-    base64's characters, '$' and ':', so it is a safe literal."""
-    verb = "CREATE ROLE" if create else "ALTER ROLE"
+    """CREATE the members' login role with no privilege of its own: no
+    CREATEDB, CREATEROLE, REPLICATION or BYPASSRLS, and NOINHERIT. Or ALTER it
+    to set its password again: PostgreSQL refuses an owner without CREATEDB
+    that names CREATEDB or NOCREATEDB, so the ALTER names only LOGIN, NOINHERIT
+    and the password, and member_role_privileged checks the rest. The grants
+    of member_grant_statements follow. The verifier holds only base64's
+    characters, '$' and ':', so it is a safe literal."""
+    verifier = scram_sha256_verifier(password)
+    if not create:
+        return (
+            f"ALTER ROLE {_quote_ident(role)} WITH LOGIN NOINHERIT "
+            f"PASSWORD '{verifier}'"
+        )
     return (
-        f"{verb} {_quote_ident(role)} WITH LOGIN NOINHERIT NOCREATEDB "
+        f"CREATE ROLE {_quote_ident(role)} WITH LOGIN NOINHERIT NOCREATEDB "
         f"NOCREATEROLE NOREPLICATION NOBYPASSRLS "
-        f"PASSWORD '{scram_sha256_verifier(password)}'"
+        f"PASSWORD '{verifier}'"
+    )
+
+
+def member_role_privileged(db_session: Session, role: str) -> bool:
+    """Whether role has a privilege a member's role must not have: CREATEDB,
+    CREATEROLE, REPLICATION, BYPASSRLS or SUPERUSER."""
+    return bool(
+        db_session.execute(
+            text(
+                "SELECT rolcreatedb OR rolcreaterole OR rolreplication "
+                "OR rolbypassrls OR rolsuper FROM pg_roles WHERE rolname = :r"
+            ),
+            {"r": role},
+        ).scalar()
     )
 
 

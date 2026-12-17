@@ -100,6 +100,7 @@ from onyx.db.holos_layer import (
     grant_member_role,
     is_lock_not_available,
     member_engine,
+    member_role_privileged,
     put_member_role,
     restrict_writer_role,
     role_exists,
@@ -169,6 +170,11 @@ def put_postgres_member_role(db_session: Session, role: str, password: str) -> b
         logger.notice("The layer's members' PostgreSQL role is made: %s.", role)
         return True
     if administers_role(db_session, role):
+        if member_role_privileged(db_session, role):
+            raise LayerMembersError(
+                f"The members' PostgreSQL role {role} has a privilege it must not "
+                "have (CREATEDB, CREATEROLE, REPLICATION, BYPASSRLS or SUPERUSER)."
+            )
         put_member_role(db_session, role, password, create=False)
         return True
     logger.warning(

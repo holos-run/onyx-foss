@@ -611,11 +611,17 @@ def test_scram_verifier_answers_the_rfc_7677_exchange() -> None:
 
 
 def test_member_role_statement_has_no_privilege_and_no_password() -> None:
+    privileges = ("CREATEDB", "CREATEROLE", "REPLICATION", "BYPASSRLS")
     for create, verb in ((True, "CREATE ROLE"), (False, "ALTER ROLE")):
         statement = holos_layer.put_member_role_statement(_ROLE, "pw0123", create)
         assert statement.startswith(f'{verb} "onyx_member" WITH LOGIN NOINHERIT ')
-        for word in ("NOCREATEDB", "NOCREATEROLE", "NOREPLICATION", "NOBYPASSRLS"):
-            assert word in statement
+        for word in privileges:
+            if create:
+                assert f"NO{word}" in statement
+            else:
+                # PostgreSQL refuses an owner without CREATEDB that names
+                # CREATEDB or NOCREATEDB, so the ALTER names none of them.
+                assert word not in statement
         assert "PASSWORD 'SCRAM-SHA-256$4096:" in statement
         assert "pw0123" not in statement
 
@@ -650,6 +656,7 @@ def test_put_postgres_member_role(
         patch(f"{_MOD}.can_create_roles", return_value=createrole),
         patch(f"{_MOD}.role_exists", return_value=exists),
         patch(f"{_MOD}.administers_role", return_value=admin),
+        patch(f"{_MOD}.member_role_privileged", return_value=False),
         patch(f"{_MOD}.put_member_role") as put,
         patch(f"{_MOD}.logger"),
     ):
@@ -662,6 +669,20 @@ def test_put_postgres_member_role(
         put.assert_called_once_with(
             db_session, _ROLE, "pw", create=expected == "create"
         )
+
+
+def test_put_postgres_member_role_refuses_a_privileged_role() -> None:
+    db_session = MagicMock()
+    with (
+        patch(f"{_MOD}.can_create_roles", return_value=True),
+        patch(f"{_MOD}.role_exists", return_value=True),
+        patch(f"{_MOD}.administers_role", return_value=True),
+        patch(f"{_MOD}.member_role_privileged", return_value=True),
+        patch(f"{_MOD}.put_member_role") as put,
+        pytest.raises(holos_layer_members.LayerMembersError, match="privilege"),
+    ):
+        holos_layer_members.put_postgres_member_role(db_session, _ROLE, "pw")
+    put.assert_not_called()
 
 
 def test_postgres_member_step_makes_the_role_before_the_grants() -> None:
