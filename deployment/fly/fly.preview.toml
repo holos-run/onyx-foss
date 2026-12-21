@@ -36,6 +36,10 @@
   # starts TLS directly (sslnegotiation=direct).
   # Valkey by TLS passthrough: with REDIS_CA_PEM set and no other TLS setting,
   # Onyx turns on TLS and verifies the server and its host name against it.
+  # Every preview and the live app share the layer's PostgreSQL, which takes 100
+  # connections. Onyx opens 20 sync and 20 async connections at start and keeps
+  # them, so three awake apps use them all. This size applies to both pools.
+  POSTGRES_API_SERVER_POOL_SIZE = '5'
   # OpenSearch is the layer's app <layer>-opensearch, reached at its set name
   # (OPENSEARCH_HOST, from the layer) on machines-api's app plane, port 8082,
   # over HTTP; the egress gateway adds the preview's actor JWT. RustFS is
