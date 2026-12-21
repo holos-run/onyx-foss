@@ -189,13 +189,13 @@ kinds list the Anthropic credential.
 
 | Container | `[env]` (standalone / preview) | flyctl | machines-api | Its own | Total, standalone | Total, preview |
 | --- | --- | --- | --- | --- | --- | --- |
-| `app` | 11 / 12 | 2 | 1 | 0 | 14 | 15 |
-| `api` | 11 / 12 | 2 | 1 | 0 | 14 | 15 |
-| `mcp` | 11 / 12 | 2 | 1 | 3 | 17 | 18 |
-| `web` | 11 / 12 | 2 | 1 | 2 | 16 | 17 |
-| `model` | - / 12 | 2 | 1 | 0 | - | 15 |
+| `app` | 11 / 13 | 2 | 1 | 0 | 14 | 16 |
+| `api` | 11 / 13 | 2 | 1 | 0 | 14 | 16 |
+| `mcp` | 11 / 13 | 2 | 1 | 3 | 17 | 19 |
+| `web` | 11 / 13 | 2 | 1 | 2 | 16 | 18 |
+| `model` | - / 13 | 2 | 1 | 0 | - | 16 |
 
-`[env]` holds 11 entries in `fly.standalone.toml` and 12 in
+`[env]` holds 11 entries in `fly.standalone.toml` and 13 in
 `fly.preview.toml`. The layer apps' kind, `onyx-data`, lists the Anthropic
 credential too:
 
