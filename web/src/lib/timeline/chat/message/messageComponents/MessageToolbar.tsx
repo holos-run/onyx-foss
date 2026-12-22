@@ -21,11 +21,12 @@ import { useDistinctModelsUsed } from "@/lib/multiModel/hooks";
 import { convertMarkdownTablesToTsv } from "@/lib/timeline/chat/message/copyingUtils";
 import { getTextContent } from "@/app/app/services/packetUtils";
 import { removeThinkingTokens } from "@/app/app/services/thinkingTokens";
+import { countWords } from "@/lib/timeline/chat/message/wordCount";
 import MessageSwitcher from "@/lib/timeline/chat/message/MessageSwitcher";
 import { useIncognitoOptional } from "@/providers/IncognitoProvider";
 import { documentIcon } from "@/refresh-components/WebResultIcon";
 import { panelContentDomId } from "@/sections/output-panel/PanelTabStrip";
-import { CopyButton, SelectButton } from "@opal/components";
+import { CopyButton, SelectButton, Text } from "@opal/components";
 import ModelSelector from "@/sections/model-selector/ModelSelector";
 import { SvgRefreshCw, SvgThumbsDown, SvgThumbsUp } from "@opal/icons";
 import { LlmManager } from "@/lib/hooks";
@@ -264,6 +265,12 @@ export default function MessageToolbar({
     [messageId, currentFeedback, handleFeedbackChange, modal]
   );
 
+  const wordCount = useMemo(
+    () =>
+      countWords(removeThinkingTokens(getTextContent(rawPackets)) as string),
+    [rawPackets]
+  );
+
   // Hide toolbar while TTS is playing for this message
   if (isTTSActiveForThisMessage) {
     return null;
@@ -321,6 +328,17 @@ export default function MessageToolbar({
             size="xs"
             data-testid="AgentMessage/copy-button"
           />
+          {wordCount > 0 && (
+            <Text
+              as="p"
+              font="secondary-body"
+              color="text-03"
+              wordWrap="whitespace-nowrap"
+              data-testid="AgentMessage/word-count"
+            >
+              {t("toolbar.wordCount", { count: wordCount })}
+            </Text>
+          )}
           {!incognitoEnabled && (
             <>
               <SelectButton

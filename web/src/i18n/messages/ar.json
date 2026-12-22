@@ -12951,7 +12951,8 @@
         },
         "sourcesTag": {
           "label": "المصادر"
-        }
+        },
+        "wordCount": "{count, plural, zero {لا كلمات} one {كلمة #} two {كلمتان} few {# كلمات} many {# كلمة} other {# كلمة}}"
       },
       "tts": {
         "loadingButton": {

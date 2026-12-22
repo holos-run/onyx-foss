@@ -168,3 +168,33 @@ test("the read-only model label is the toolbar's last control, after Sources", (
   expect(buttons.at(-1)).toHaveTextContent("GPT-5");
   expect(buttons.at(-2)).toBe(screen.getByRole("button", { name: "Sources" }));
 });
+
+test("the toolbar shows an answer's word count beside the copy button", () => {
+  renderToolbar({
+    rawPackets: [
+      {
+        placement: { turn_index: 0 },
+        obj: {
+          type: "message_start",
+          id: "m1",
+          content: "We decided to raise the price ",
+          final_documents: null,
+        },
+      },
+      {
+        placement: { turn_index: 0 },
+        obj: { type: "message_delta", content: "by ten percent." },
+      },
+    ],
+  });
+
+  expect(screen.getByTestId("AgentMessage/word-count")).toHaveTextContent(
+    "9 words"
+  );
+});
+
+test("the toolbar shows no word count for an answer with no text", () => {
+  renderToolbar();
+
+  expect(screen.queryByTestId("AgentMessage/word-count")).toBeNull();
+});

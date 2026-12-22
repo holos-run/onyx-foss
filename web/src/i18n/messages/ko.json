@@ -12951,7 +12951,8 @@
         },
         "sourcesTag": {
           "label": "출처"
-        }
+        },
+        "wordCount": "{count, plural, other {#단어}}"
       },
       "tts": {
         "loadingButton": {
