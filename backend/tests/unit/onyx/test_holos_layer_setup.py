@@ -61,6 +61,7 @@ def test_creates_provider_with_placeholder_key_and_default() -> None:
     assert request.is_auto_mode is True
     visible = {mc.name for mc in request.model_configurations if mc.is_visible}
     assert _MODEL in visible
+    assert request.api_base is None
     update_default.assert_called_once_with(
         db_session=db_session,
         provider_id=3,
@@ -120,6 +121,50 @@ def test_existing_provider_of_another_type_is_refused() -> None:
     ):
         holos_layer_setup.ensure_llm_provider(MagicMock(), "anthropic", _MODEL)
     update_default.assert_not_called()
+
+
+def test_a_provider_at_a_gateway_offers_the_one_model() -> None:
+    with (
+        patch(f"{_MOD}.fetch_existing_llm_provider", return_value=None),
+        patch(f"{_MOD}.upsert_llm_provider") as upsert,
+        patch(f"{_MOD}.update_default_model"),
+        patch(f"{_MOD}.invalidate_provider_listing_cache"),
+        patch(f"{_MOD}.fetch_latest_models_for_provider") as fetch_models,
+    ):
+        holos_layer_setup.ensure_llm_provider(
+            MagicMock(), "anthropic", _MODEL, "http://models.example.com", "the-key"
+        )
+
+    request: LLMProviderUpsertRequest = upsert.call_args.kwargs[
+        "llm_provider_upsert_request"
+    ]
+    assert request.api_base == "http://models.example.com"
+    assert request.api_key == "the-key"
+    assert request.is_auto_mode is False
+    assert [(mc.name, mc.is_visible) for mc in request.model_configurations] == [
+        (_MODEL, True)
+    ]
+    fetch_models.assert_not_called()
+
+
+def test_an_existing_provider_moves_to_the_gateways_address() -> None:
+    existing = _existing_provider("anthropic", [_MODEL])
+    existing.api_base = "http://old.example.com"
+    existing.is_auto_mode = True
+    with (
+        patch(f"{_MOD}.fetch_existing_llm_provider", return_value=existing),
+        patch(f"{_MOD}.upsert_llm_provider") as upsert,
+        patch(f"{_MOD}.update_default_model"),
+        patch(f"{_MOD}.invalidate_provider_listing_cache"),
+    ):
+        holos_layer_setup.ensure_llm_provider(
+            MagicMock(), "anthropic", _MODEL, "http://models.example.com", "the-key"
+        )
+
+    upsert.assert_not_called()
+    assert existing.api_base == "http://models.example.com"
+    assert existing.api_key == "the-key"
+    assert existing.is_auto_mode is False
 
 
 def test_web_connector_config_is_a_recursive_scrape() -> None:
