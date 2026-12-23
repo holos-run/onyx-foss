@@ -1,5 +1,5 @@
-# The Onyx app image for fly and Substrate: the api and mcp containers of a
-# preview (kind onyx-app) and of a layer's live app (kind onyx-live). Built
+# The Onyx app image for Substrate: the api and mcp containers of a preview
+# (kind onyx-app). Built
 # like the runtime target of backend/Dockerfile, with these changes:
 #
 # - No browser. The image leaves out Chromium, its OS libraries and
@@ -13,11 +13,11 @@
 # - Bytecode of the modules the api and mcp load at start, so a cold start
 #   does not compile them.
 # - The footer and /api/version show the branch: ONYX_VERSION defaults to
-#   ONYX_GIT_REF. A local fly deploy passes it with
+#   ONYX_GIT_REF. A local build passes it with
 #   --build-arg ONYX_GIT_REF="$(git branch --show-current)".
 #
 # Build context: backend/.
-#   docker buildx build -f deployment/fly/app/Dockerfile backend
+#   docker buildx build -f deployment/holos/app/Dockerfile backend
 #
 # Keep the base digest, uv, the requirements and the copied files equal to
 # backend/Dockerfile when the fork is rebased.
@@ -82,7 +82,7 @@ RUN rm -rf playwright/driver pip pip-*.dist-info hf_xet hf_xet-*.dist-info && \
 FROM ${PYTHON_IMAGE} AS app
 
 LABEL org.opencontainers.image.source="https://github.com/holos-run/onyx-foss" \
-      org.opencontainers.image.description="Onyx api and mcp without a browser, for fly deploys of previews on Holos" \
+      org.opencontainers.image.description="Onyx api and mcp without a browser, for previews on Holos" \
       org.opencontainers.image.licenses="MIT"
 
 RUN apt-get update && \

@@ -1,4 +1,4 @@
-"""The one-time setup of a Holos persistence layer (deployment/fly/README.md).
+"""The one-time setup of a Holos persistence layer (deployment/holos/README.md).
 
 A persistence layer holds one schema version's data, which every preview that
 joins it shares. Its previews set SKIP_SETUP_ONYX_ON_STARTUP and run no

@@ -1,4 +1,4 @@
-// Sign-in behind the Holos gate (deployment/fly/README.md): builds the
+// Sign-in behind the Holos gate (deployment/holos/README.md): builds the
 // Location of nginx's redirects to the api's trusted header sign-in.
 // trusted-header.conf loads it only when ONYX_TRUSTED_IDENTITY_HEADER is set.
 //

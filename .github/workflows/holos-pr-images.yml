@@ -3,7 +3,7 @@
 # registry on the cluster's allow list:
 #
 # - ghcr.io/holos-run/onyx-app:sha-<head sha>: the api and mcp image of a
-#   preview (deployment/fly/app/Dockerfile). It is the preview stack's image.
+#   preview (deployment/holos/app/Dockerfile). It is the preview stack's image.
 # - ghcr.io/holos-run/onyx-web:sha-<head sha>: the Next.js web server
 #   (web/Dockerfile). A preview that runs upstream's
 #   onyxdotapp/onyx-web-server does not show a change to web/, so a preview of
@@ -14,7 +14,7 @@
 # never the merge commit and never a mutable tag. A controller knows the images
 # of a head are ready when both tags exist in the registry (a HEAD request for
 # the manifest of each returns 200). Then it asks the Holos API for a preview
-# stack. See "Images of a pull request" in deployment/fly/README.md.
+# stack. See "Images of a pull request" in deployment/holos/README.md.
 #
 # It builds only pull requests whose head branch is on the fork itself. A
 # pull request from another repository is skipped, so the push credential
@@ -64,7 +64,7 @@ jobs:
           # The api and mcp image of a preview: the backend without a browser.
           - image: onyx-app
             context: backend
-            file: deployment/fly/app/Dockerfile
+            file: deployment/holos/app/Dockerfile
             license: MIT
           # web/src/ee is under the Onyx Enterprise License, so the image as a
           # whole is not MIT. Upstream's web image says NOASSERTION too.
