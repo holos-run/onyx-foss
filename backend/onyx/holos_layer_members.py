@@ -1,4 +1,4 @@
-"""The scoped users of a Holos persistence layer's members (deployment/fly/README.md).
+"""The scoped users of a Holos persistence layer's members (deployment/holos/README.md).
 
 A persistence layer gives two sets of credentials. Its own apps, the
 background among them, get the owner-level ones: the database's owner,

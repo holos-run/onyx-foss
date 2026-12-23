@@ -1,15 +1,10 @@
-# Builds the images that the holos-run fork's fly deploys copy from
-# ghcr.io/holos-run (deployment/fly/README.md): nginx with Onyx's config for
+# Builds the images that the kinds of Onyx on the Holos API run, from
+# ghcr.io/holos-run (deployment/holos/README.md): nginx with Onyx's config for
 # 127.0.0.1, the model server with CPU torch and the default embedding model,
 # the backend (backend/Dockerfile, target runtime), the app image of a preview
-# (deployment/fly/app/Dockerfile), and the nginx of the
-# persistence layer's RustFS and OpenSearch apps. It does not build the web
-# image: deploys use DanswerAI's published onyxdotapp/onyx-web-server.
-#
-# The layer workflow deploys the layer apps with `fly deploy --image` and
-# these images, since it runs no docker builds: the backend for
-# <layer>-background, the app image for <layer>-live, and the two nginx
-# images for <layer>-rustfs and <layer>-opensearch. A person may still `fly deploy` with a local build.
+# (deployment/holos/app/Dockerfile), and the nginx of the data layer's
+# OpenSearch. It does not build the web image: the kind onyx-app uses
+# DanswerAI's published onyxdotapp/onyx-web-server.
 #
 # It builds only the holos branch and holos-* branches, which the fork's
 # ruleset protects. A manual run from any other ref is skipped.
@@ -24,8 +19,8 @@ on:
 
 permissions: {}
 
-# Never cancelled: the layer workflow deploys the images of any commit on a
-# holos or holos-* branch by its sha- tag, so every push must finish its build.
+# Never cancelled: a kind may name the images of any commit on a holos or
+# holos-* branch by its sha- tag, so every push must finish its build.
 concurrency:
   group: holos-images-${{ github.ref }}
   cancel-in-progress: false
@@ -44,27 +39,23 @@ jobs:
         include:
           - image: onyx-nginx
             context: deployment
-            file: deployment/fly/nginx/Dockerfile
+            file: deployment/holos/nginx/Dockerfile
           - image: onyx-model-server
             context: backend
-            file: deployment/fly/model-server/Dockerfile
-          # The image fly deploy builds for a preview's api and the layer's
-          # background. Its build_ca_bundle secret is optional and unset here.
+            file: deployment/holos/model-server/Dockerfile
+          # The image of the workers layer's background. Its build_ca_bundle
+          # secret is optional and unset here.
           - image: onyx-backend
             context: backend
             file: backend/Dockerfile
             target: runtime
-          # The api and mcp image of a preview and of the live app, which
-          # fly.preview.toml builds: the backend without a browser.
+          # The api and mcp image of a preview: the backend without a browser.
           - image: onyx-app
             context: backend
-            file: deployment/fly/app/Dockerfile
-          - image: onyx-layer-rustfs-nginx
-            context: deployment/fly/layer-rustfs
-            file: deployment/fly/layer-rustfs/Dockerfile
+            file: deployment/holos/app/Dockerfile
           - image: onyx-layer-opensearch-nginx
-            context: deployment/fly/layer-opensearch
-            file: deployment/fly/layer-opensearch/Dockerfile
+            context: deployment/holos/layer-opensearch
+            file: deployment/holos/layer-opensearch/Dockerfile
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

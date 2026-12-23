@@ -1,14 +1,14 @@
-# The Onyx model server for fly and Substrate, built like backend/Dockerfile.model_server
+# The Onyx model server for Substrate, built like backend/Dockerfile.model_server
 # with two changes:
 #
 # - torch is the CPU build. The CUDA build makes an amd64 image of about 4.4 GB
-#   compressed, over the 4096 MB that machines-api copies, and Substrate has no GPU.
+#   compressed, and Substrate has no GPU.
 # - The default embedding model is baked into HF_HOME itself, not into
 #   temp_huggingface, so a cold start neither copies nor downloads it.
 #
 # Build context: backend/ (the image reads requirements, model_server, shared_configs
 # and some onyx modules, as Dockerfile.model_server does).
-#   docker buildx build -f deployment/fly/model-server/Dockerfile backend
+#   docker buildx build -f deployment/holos/model-server/Dockerfile backend
 #
 # Keep the base digest, uv, the copied files and the model revision equal to
 # Dockerfile.model_server when the fork is rebased.
@@ -61,7 +61,7 @@ revision='835ad14087e140460703cf0fae09f97d469d65c2', trust_remote_code=False);" 
 FROM ${PYTHON_IMAGE} AS final
 
 LABEL org.opencontainers.image.source="https://github.com/holos-run/onyx-foss" \
-      org.opencontainers.image.description="Onyx model server, CPU torch, with granite-embedding-97m-multilingual-r2 baked in, for fly deploys on Holos" \
+      org.opencontainers.image.description="Onyx model server, CPU torch, with granite-embedding-97m-multilingual-r2 baked in, for previews on Holos" \
       org.opencontainers.image.licenses="MIT"
 
 WORKDIR /app

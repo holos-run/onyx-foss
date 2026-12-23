@@ -1,14 +1,14 @@
-# nginx for Onyx on fly and Substrate: Onyx's own config, rendered at build time
-# for upstreams on 127.0.0.1, since every container of a Machine shares one
-# network and a Substrate container has no host aliases. flyctl drops directory
-# mounts, so the config is in the image, not mounted.
+# nginx for Onyx on Substrate: Onyx's own config, rendered at build time
+# for upstreams on 127.0.0.1, since every container of an actor shares one
+# network and a Substrate container has no host aliases. The Holos API mounts no
+# files, so the config is in the image.
 #
-# Build context: deployment/ (the image reads data/nginx and fly/nginx).
-#   docker buildx build -f deployment/fly/nginx/Dockerfile deployment
+# Build context: deployment/ (the image reads data/nginx and holos/nginx).
+#   docker buildx build -f deployment/holos/nginx/Dockerfile deployment
 FROM docker.io/library/nginx:1.30.7-alpine@sha256:caf4e1e032a20f9c3c5e28fc7f25ffd768ad8677b4975c54193075997b3a97e3
 
 LABEL org.opencontainers.image.source="https://github.com/holos-run/onyx-foss" \
-      org.opencontainers.image.description="nginx for Onyx with upstreams on 127.0.0.1, for fly deploys on Holos" \
+      org.opencontainers.image.description="nginx for Onyx with upstreams on 127.0.0.1, for previews on Holos" \
       org.opencontainers.image.licenses="MIT"
 
 ENV ONYX_BACKEND_API_HOST=127.0.0.1 \
@@ -28,17 +28,17 @@ COPY data/nginx/app.conf.template \
 # /docker-entrypoint.d/, which puts the http config and the server include in
 # place. The http config uses njs, the image's own module, to encode `next`, so
 # nginx always loads it. See ../README.md.
-COPY fly/nginx/trusted-header.conf \
-     fly/nginx/trusted-header.conf.inc \
-     fly/nginx/trusted-header.js \
+COPY holos/nginx/trusted-header.conf \
+     holos/nginx/trusted-header.conf.inc \
+     holos/nginx/trusted-header.js \
      /etc/nginx/onyx/
-COPY fly/nginx/40-onyx-trusted-header.sh /docker-entrypoint.d/40-onyx-trusted-header.sh
+COPY holos/nginx/40-onyx-trusted-header.sh /docker-entrypoint.d/40-onyx-trusted-header.sh
 
 # The same substitution as data/nginx/run-nginx.sh with MCP_SERVER_ENABLED=true.
 # The webhook routes are left out: no webhook server runs, and they name a
 # resolver (127.0.0.11) that only Docker has.
 #
-# nginx runs as one process, as root (compose.*.yaml: master_process off), since
+# nginx runs as one process, as root (master_process off in the kind onyx-app), since
 # Substrate drops CAP_SETUID and CAP_SETGID. It drops CAP_DAC_OVERRIDE too, so
 # root cannot write into a directory that another user owns with mode 0700.
 # With `user root`, nginx -t below makes the temporary paths under
@@ -54,7 +54,7 @@ RUN sed -i 's/^user .*/user root;/' /etc/nginx/nginx.conf && \
         < app.conf.template > /etc/nginx/conf.d/app.conf && \
     envsubst '$ONYX_MCP_SERVER_HOST' < mcp_upstream.conf.inc.template > /etc/nginx/conf.d/mcp_upstream.conf.inc && \
     envsubst '$ONYX_MCP_SERVER_HOST' < mcp.conf.inc.template > /etc/nginx/conf.d/mcp.conf.inc && \
-    echo "# No webhook server runs in a fly deploy." > /etc/nginx/conf.d/webhook.conf.inc && \
+    echo "# No webhook server runs in a preview." > /etc/nginx/conf.d/webhook.conf.inc && \
     sed -i 's|^\( *\)include /etc/nginx/conf.d/webhook.conf.inc;|&\n\1include /etc/nginx/conf.d/trusted_header.conf.inc;|' /etc/nginx/conf.d/app.conf && \
     grep -q 'include /etc/nginx/conf.d/trusted_header.conf.inc;' /etc/nginx/conf.d/app.conf && \
     echo "# Trusted header sign-in is off (ONYX_TRUSTED_IDENTITY_HEADER is unset)." > /etc/nginx/conf.d/trusted_header.conf.inc && \

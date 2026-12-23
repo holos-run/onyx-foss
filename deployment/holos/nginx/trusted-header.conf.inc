@@ -1,4 +1,4 @@
-# Sign-in behind the Holos gate (deployment/fly/README.md), server context. The
+# Sign-in behind the Holos gate (deployment/holos/README.md), server context. The
 # entrypoint script 40-onyx-trusted-header.sh puts this file in place only when
 # ONYX_TRUSTED_IDENTITY_HEADER is set, with trusted-header.conf, which defines
 # the $onyx_th_* variables. The api reads the person from the header that the
