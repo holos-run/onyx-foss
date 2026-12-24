@@ -1,15 +1,12 @@
 #!/bin/sh
 # The start of the layer's background: the container background of the
-# layer kind onyx-workers on the Holos API
-# (deployment/holos/kinds/onyx-workers.yaml). It lives in the image rather
+# shared data of a preview (.holos/preview.yaml). It lives in the image rather
 # than in a command, since Agent Substrate refuses a container argument
 # longer than 4096 characters.
 set -eu
 # Agent Substrate takes at most 32 variables in a container's env, and the
-# background takes more: holos-api packs the rest into HOLOS_ENV, one line
-# export NAME='value' for each (holos-run/holos-api, internal/substrate/
-# envpack.go). The kind's command unpacks it before this script too, so an
-# image without these lines still starts; unpacking twice is harmless.
+# background takes more: the cluster's controller packs the rest into HOLOS_ENV,
+# one line export NAME='value' for each.
 if [ -n "${HOLOS_ENV:-}" ]; then eval "$HOLOS_ENV"; unset HOLOS_ENV; fi
 # Onyx writes the PostgreSQL and Valkey CAs to files itself.
 # POSTGRES_CA_PEM is the older name of DATABASE_CA_PEM.
