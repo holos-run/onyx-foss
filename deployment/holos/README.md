@@ -55,6 +55,9 @@ own.
   model gateway and a placeholder key. The setup puts them in the LLM provider,
   which then offers `HOLOS_LAYER_LLM_MODEL` alone. The project must be allowed to
   use that model on the cluster.
+- The setup indexes `https://holos.run/docs/distro/`, about 30 pages, and not all
+  the docs. The workers index about 4 pages in a minute, so all 277 pages take
+  more than an hour, and a pull request with a migration waits for the index.
 - `mcp` takes no login: it asks the api for everything.
 - `api` does not wait for the writer's rights. A preview starts when the shared
   data is ready, and by then it has them.
