@@ -51,7 +51,7 @@ spec:
   containers:
     # nginx on :80 in front of OpenSearch, which will not run as root and so
     # cannot bind port 80 itself. It answers the readiness probe and refuses
-    # the security API to every user but admin (deployment/fly/layer-opensearch/nginx.conf).
+    # the security API to every user but admin (deployment/holos/layer-opensearch/nginx.conf).
     - name: app
       image: ghcr.io/holos-run/onyx-layer-opensearch-nginx:sha-0938fdc3b8b9a6041876f0b31bb0fa8b04f8e439@sha256:0e28b02d8d15b6b086438b4e1e5f06f6a2bef844d0912b7e0a748a4db74d24e5
       ports:
@@ -63,8 +63,7 @@ spec:
           port: 80
       cpu: 100m
       memory: 128Mi
-    # One OpenSearch node, as deployment/fly/layer-opensearch/compose.yaml
-    # runs it: admin alone, its password the layer's, HTTP on loopback
+    # One OpenSearch node: admin alone, its password the layer's, HTTP on loopback
     # without TLS, and only the security, k-NN and neural-search plugins.
     # Under gVisor the durable directory is held in the actor's memory, so
     # memory holds the 2 GB heap, about 1 GB of the JVM's own and this 1 GB

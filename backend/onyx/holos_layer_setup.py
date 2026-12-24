@@ -1,4 +1,4 @@
-"""The one-time setup of a Holos persistence layer (deployment/fly/README.md).
+"""The one-time setup of a Holos persistence layer (deployment/holos/README.md).
 
 A persistence layer holds one schema version's data, which every preview that
 joins it shares. Its previews set SKIP_SETUP_ONYX_ON_STARTUP and run no
@@ -14,7 +14,9 @@ they are unset:
 
 - HOLOS_LAYER_LLM_PROVIDER and HOLOS_LAYER_LLM_MODEL: one LLM provider with a
   placeholder key, since the egress gateway injects the real one, and the
-  model as the default.
+  model as the default. With HOLOS_LAYER_LLM_API_BASE, the provider is at that
+  address, such as a model gateway's, with HOLOS_LAYER_LLM_API_KEY as its key,
+  and offers that model alone.
 - HOLOS_LAYER_DOCS_URL: one web connector that scrapes the URL recursively,
   public, which the beat then indexes. onyx.holos_layer_watch says when the
   first index is done.
@@ -85,6 +87,8 @@ def _env(name: str) -> str | None:
 # Each step is off when its variables are unset.
 HOLOS_LAYER_LLM_PROVIDER = _env("HOLOS_LAYER_LLM_PROVIDER")
 HOLOS_LAYER_LLM_MODEL = _env("HOLOS_LAYER_LLM_MODEL")
+HOLOS_LAYER_LLM_API_BASE = _env("HOLOS_LAYER_LLM_API_BASE")
+HOLOS_LAYER_LLM_API_KEY = _env("HOLOS_LAYER_LLM_API_KEY")
 HOLOS_LAYER_DOCS_URL = _env("HOLOS_LAYER_DOCS_URL")
 
 # The egress gateway puts the real key in the request (x-api-key for
@@ -118,13 +122,24 @@ def _initial_models(provider: str, model: str) -> list[ModelConfigurationUpsertR
     ]
 
 
-def ensure_llm_provider(db_session: Session, provider: str, model: str) -> None:
+def ensure_llm_provider(
+    db_session: Session,
+    provider: str,
+    model: str,
+    api_base: str | None = None,
+    api_key: str | None = None,
+) -> None:
     """Ensure one LLM provider of type `provider` with the placeholder key,
     and `model` visible and the default chat model.
 
     A new provider is made as the admin page makes one (auto-update on for the
     providers that offer it). One that exists keeps its key and its models;
     only the model is added if it is missing, and the default set again.
+
+    With `api_base`, the provider is at that address with `api_key`, also one
+    that exists, since the platform may move its gateway. A gateway may serve
+    few models, so a new provider offers `model` alone, and auto-update, which
+    would add the provider's others, is off.
     """
     provider = provider.strip().lower()
     name = llm_provider_name(provider)
@@ -136,11 +151,16 @@ def ensure_llm_provider(db_session: Session, provider: str, model: str) -> None:
             llm_provider_upsert_request=LLMProviderUpsertRequest(
                 name=name,
                 provider=provider,
-                api_key=PLACEHOLDER_API_KEY,
+                api_key=api_key or PLACEHOLDER_API_KEY,
                 api_key_changed=True,
+                api_base=api_base,
                 is_public=True,
-                is_auto_mode=provider in AUTO_UPDATE_PROVIDERS,
-                model_configurations=_initial_models(provider, model),
+                is_auto_mode=api_base is None and provider in AUTO_UPDATE_PROVIDERS,
+                model_configurations=(
+                    _initial_models(provider, model)
+                    if api_base is None
+                    else [ModelConfigurationUpsertRequest(name=model, is_visible=True)]
+                ),
             ),
             db_session=db_session,
         )
@@ -153,6 +173,13 @@ def ensure_llm_provider(db_session: Session, provider: str, model: str) -> None:
                 f"{existing.provider!r}, not {provider!r}."
             )
         provider_id = existing.id
+        if api_base is not None:
+            # update_default_model, below, commits them.
+            existing.api_base = api_base
+            existing.api_key = (  # ty: ignore[invalid-assignment]
+                api_key or PLACEHOLDER_API_KEY
+            )
+            existing.is_auto_mode = False
         if model not in {mc.name for mc in existing.model_configurations}:
             insert_new_model_configuration__no_commit(
                 db_session=db_session,
@@ -242,7 +269,13 @@ def ensure_web_connector(db_session: Session, url: str) -> None:
 def run_layer_setup(db_session: Session) -> None:
     """The steps that the environment turns on, after setup_onyx."""
     if HOLOS_LAYER_LLM_PROVIDER and HOLOS_LAYER_LLM_MODEL:
-        ensure_llm_provider(db_session, HOLOS_LAYER_LLM_PROVIDER, HOLOS_LAYER_LLM_MODEL)
+        ensure_llm_provider(
+            db_session,
+            HOLOS_LAYER_LLM_PROVIDER,
+            HOLOS_LAYER_LLM_MODEL,
+            HOLOS_LAYER_LLM_API_BASE,
+            HOLOS_LAYER_LLM_API_KEY,
+        )
     elif HOLOS_LAYER_LLM_PROVIDER or HOLOS_LAYER_LLM_MODEL:
         raise ValueError(
             "Set both HOLOS_LAYER_LLM_PROVIDER and HOLOS_LAYER_LLM_MODEL, or neither."

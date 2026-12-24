@@ -740,7 +740,7 @@ def get_application(lifespan_override: Lifespan | None = None) -> FastAPI:
         include_auth_router_with_prefix(application, magic_link_router)
 
     # Sign in the person a trusted proxy names in a header (fork patch,
-    # deployment/fly/README.md). Off unless ONYX_TRUSTED_IDENTITY_HEADER.
+    # deployment/holos/README.md). Off unless ONYX_TRUSTED_IDENTITY_HEADER.
     if ONYX_TRUSTED_IDENTITY_HEADER:
         include_auth_router_with_prefix(application, trusted_header_router)
 

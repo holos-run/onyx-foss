@@ -1,6 +1,6 @@
 #!/bin/sh
 # Turns on the sign-in behind the Holos gate when ONYX_TRUSTED_IDENTITY_HEADER
-# is set (deployment/fly/README.md). nginx's /docker-entrypoint.sh runs this
+# is set (deployment/holos/README.md). nginx's /docker-entrypoint.sh runs this
 # script before nginx starts. Off by default: the image ships the server
 # include with no directives and no http config, and this script leaves it so.
 set -eu

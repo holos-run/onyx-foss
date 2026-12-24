@@ -3,14 +3,13 @@
 # ../README.md.
 #
 # holos-api runs a stack of this kind (holos-run/holos-api, Stacks) as one
-# Substrate actor, stack-<stack>, with five containers on one network, as
-# deployment/fly/compose.preview.yaml runs them on one fly Machine:
+# Substrate actor, stack-<stack>, with five containers on one network:
 #
 #   - app: nginx on :80, where Substrate's router sends the actor's traffic.
 #     Its probe is the api's /health through nginx, so the stack is ready,
 #     and a woken stack answers, only once the api does.
 #   - api and mcp: the stack's image (CreateStack's `image`), the backend
-#     without a browser (deployment/fly/app/Dockerfile, onyx-app).
+#     without a browser (deployment/holos/app/Dockerfile, onyx-app).
 #   - web: DanswerAI's published web server, which a stack may replace with
 #     its own build in `images`.
 #   - model: the inference model server, for query embeddings on CPU.

@@ -1,6 +1,6 @@
 """Sign in the person that a trusted proxy names in a request header.
 
-A fork patch (deployment/fly/README.md, "Sign-in behind the Holos gate"). Off
+A fork patch (deployment/holos/README.md, "Sign-in behind the Holos gate"). Off
 unless ``ONYX_TRUSTED_IDENTITY_HEADER`` names a header. Then
 ``GET /auth/trusted-header/login`` reads the person's email from that header,
 finds or creates the user as a magic link sign-in does, sets the session cookie

@@ -1,5 +1,5 @@
 """Wait, at a preview's start, until the persistence layer's database lets
-the preview's user read it (deployment/fly/README.md).
+the preview's user read it (deployment/holos/README.md).
 
 A preview of a layer logs in as the layer's member role. The role exists as
 soon as the platform makes it, but has no privilege until the layer's

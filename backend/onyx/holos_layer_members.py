@@ -1,4 +1,4 @@
-"""The scoped users of a Holos persistence layer's members (deployment/fly/README.md).
+"""The scoped users of a Holos persistence layer's members (deployment/holos/README.md).
 
 A persistence layer gives two sets of credentials. Its own apps, the
 background among them, get the owner-level ones: the database's owner,
@@ -32,7 +32,8 @@ after `alembic upgrade head` and setup_onyx:
   of Onyx's indexes and reads the cluster's state, with no index, cluster or
   security admin. The layer's nginx refuses the security plugin's REST API to
   every user but admin, since the plugin lets any user change its own
-  password.
+  password. With HOLOS_MEMBER_OPENSEARCH_MANAGED=true the platform makes that
+  user, and serves the security API to nobody, so the step is off.
 
 A layer of the kind onyx-root-v2 runs on a managed Postgres, whose service
 makes the members' user, of the group role writer, from the record's spec.
@@ -130,6 +131,11 @@ HOLOS_MEMBER_S3_ACCESS_KEY_ID = _env("HOLOS_MEMBER_S3_ACCESS_KEY_ID")
 HOLOS_MEMBER_S3_SECRET_ACCESS_KEY = _env("HOLOS_MEMBER_S3_SECRET_ACCESS_KEY")
 HOLOS_MEMBER_OPENSEARCH_USERNAME = _env("HOLOS_MEMBER_OPENSEARCH_USERNAME")
 HOLOS_MEMBER_OPENSEARCH_PASSWORD = _env("HOLOS_MEMBER_OPENSEARCH_PASSWORD")
+# "true" where the platform makes the members' OpenSearch user itself, as the
+# capability search-indexes does (.holos/preview.yaml).
+HOLOS_MEMBER_OPENSEARCH_MANAGED = (
+    _env("HOLOS_MEMBER_OPENSEARCH_MANAGED") or ""
+).lower() == "true"
 
 # The group role of a managed Postgres whose members the layer's users are, as
 # the platform's definition names it: writer, of fly mpg users create --role.
@@ -635,8 +641,14 @@ def ensure_layer_members(db_session: Session) -> None:
             "The layer gives no members' RustFS user: its bucket's own user "
             "is scoped to the bucket."
         )
-    ensure_opensearch_member(
-        HOLOS_MEMBER_OPENSEARCH_USERNAME, HOLOS_MEMBER_OPENSEARCH_PASSWORD
-    )
+    if HOLOS_MEMBER_OPENSEARCH_MANAGED:
+        logger.notice(
+            "The platform makes the layer's members' OpenSearch user: %s.",
+            HOLOS_MEMBER_OPENSEARCH_USERNAME,
+        )
+    else:
+        ensure_opensearch_member(
+            HOLOS_MEMBER_OPENSEARCH_USERNAME, HOLOS_MEMBER_OPENSEARCH_PASSWORD
+        )
     # The layer workflow may match this line; it comes before the setup's last.
     logger.notice("The layer's members' credentials are scoped.")

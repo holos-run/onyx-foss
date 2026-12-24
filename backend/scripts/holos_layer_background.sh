@@ -1,7 +1,6 @@
 #!/bin/sh
-# The start of the layer's background: the app <layer>-background of kind
-# onyx-data on fly (deployment/fly/compose.layer-background.yaml), and the
-# container background of the layer kind onyx-workers on the Holos API
+# The start of the layer's background: the container background of the
+# layer kind onyx-workers on the Holos API
 # (deployment/holos/kinds/onyx-workers.yaml). It lives in the image rather
 # than in a command, since Agent Substrate refuses a container argument
 # longer than 4096 characters.
