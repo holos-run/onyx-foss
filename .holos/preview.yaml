@@ -1,20 +1,15 @@
 # A small recipe for a test of connecting a repository. Never merge it.
 apiVersion: capabilities.holos.run/v1alpha1
 kind: Recipe
-databases:
-  - {name: db, version: "18", size: 1Gi}
 workloads:
   - name: web
     port: 8080
     containers:
       - name: web
-        image: ghcr.io/holos-run/preview-test@sha256:ea385ecf4775be65c8aa3b077f0442baf8e2b732672e2439d830198a54e4b4a7
+        image:
+          pinned: ghcr.io/holos-run/preview-test@sha256:ea385ecf4775be65c8aa3b077f0442baf8e2b732672e2439d830198a54e4b4a7
         cpu: 100m
         memory: 64Mi
-        env:
-          - {name: DATABASE_URL, valueFrom: {connection: {name: db, key: uri}}}
-          - {name: DATABASE_CA, valueFrom: {connection: {name: db, key: ca.crt}}}
-    connections: [{name: db, from: {kind: Database, name: db}}]
     readiness:
       http: {path: /healthz, port: 8080}
       timeout: 2m
