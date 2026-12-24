@@ -13,11 +13,65 @@ request ([Images of a pull request](#images-of-a-pull-request)).
 | `app/` | The image `onyx-app`: the api and mcp containers of a stack. |
 | `nginx/` | The image `onyx-nginx`: the container `app` of a stack. |
 | `model-server/` | The image `onyx-model-server`: the model server of a stack and of the workers layer. |
+| `schema_version.py` | Prints the version of the database schema, which the image workflows put in a label of `onyx-app`. |
+| `../../.holos/preview.yaml` | The recipe: what a preview runs, in terms of a cluster's capabilities ([The recipe](#the-recipe)). |
 | `layer-opensearch/` | The image `onyx-layer-opensearch-nginx`: nginx in front of the data layer's OpenSearch. |
 
 The distro renders these kinds into the `holos-api` namespace. The files
 here are the records that the distro renders, kept next to the code that
 runs in them. Change both together.
+
+## The recipe
+
+`.holos/preview.yaml` says what a preview of a pull request runs, in terms of
+the capabilities that a Holos cluster offers. It takes the place of the three
+kinds, which stay until the previews that use them have moved. The contract of
+the file is in
+[the distro's page for app teams](https://github.com/holos-run/distro/blob/main/docs/pull-request-previews.md).
+
+| Part of the recipe | What it is | In the kinds |
+| --- | --- | --- |
+| `shared`: `db`, `cache`, `files`, `search` | A PostgreSQL database, a Valkey, a bucket and an OpenSearch. The platform runs them and makes their logins. | `onyx-data` |
+| `shared.workloads`: `workers` | `background` and `indexing`. It takes the admin logins for the setup, and then the writers' logins. | `onyx-workers` |
+| `modelAccess`: `model` | The platform's model gateway, for `workers` and `app` | the credential `anthropic-api-key` |
+| `workloads`: `app` | `app` (nginx), `api`, `mcp`, `web` and `model`, with the writers' logins | `onyx-app` |
+
+**Previews share data by schema.** The label `run.holos.capabilities.schema` of
+`onyx-app` names the version of the schema: the revision of the newest migration
+and a digest of all migrations. Previews with the same version, and with the same
+`shared` part in their recipe, share one set of data. Its `background` runs the
+`onyx-backend` image of a commit of `holos`. So a pull request that changes the
+workers' code and no migration does not show that change. To try it, set
+`shared.pullRequest` to the number of the pull request, which gives it data of its
+own.
+
+**What differs from the kinds:**
+
+- The platform makes the writer of PostgreSQL and the writer of OpenSearch. The
+  setup only grants PostgreSQL's writer its rights. OpenSearch serves its security
+  API to nobody, so `HOLOS_MEMBER_OPENSEARCH_MANAGED=true` turns that step of the
+  setup off.
+- `HOLOS_LAYER_LLM_API_BASE` and `HOLOS_LAYER_LLM_API_KEY` are the address of the
+  model gateway and a placeholder key. The setup puts them in the LLM provider,
+  which then offers `HOLOS_LAYER_LLM_MODEL` alone. The project must be allowed to
+  use that model on the cluster.
+- The setup indexes `https://holos.run/docs/distro/`, about 30 pages, and not all
+  the docs. The workers index about 4 pages in a minute, so all 277 pages take
+  more than an hour, and a pull request with a migration waits for the index.
+- `mcp` takes no login: it asks the api for everything.
+- `api` does not wait for the writer's rights. A preview starts when the shared
+  data is ready, and by then it has them.
+
+**Check it** with read access to `holos-run/capabilities`. The workflow Holos
+recipe (`.github/workflows/holos-recipe.yml`) does the same for a pull request
+that changes the file:
+
+```bash
+GOPRIVATE=github.com/holos-run go run github.com/holos-run/capabilities/cmd/preview-recipe@main .holos/preview.yaml
+```
+
+The workflow reads that repository with the deploy key in the secret
+`CAPABILITIES_DEPLOY_KEY`, at the commit that the workflow names.
 
 ## Layers
 
@@ -151,7 +205,9 @@ unset.
    key in `x-api-key`; no real key is stored. The model is visible and is the
    default chat model. A provider that exists keeps its key; only the default
    is set again. The log says "The layer's LLM provider is set: anthropic
-   claude-haiku-5-5."
+   claude-haiku-5-5." With `HOLOS_LAYER_LLM_API_BASE`, the provider is at that
+   address with the key `HOLOS_LAYER_LLM_API_KEY`, also one that exists, and a new
+   one offers only the model.
 3. With `HOLOS_LAYER_DOCS_URL` (`https://holos.run/docs/`): one web connector
    named `holos.run docs`, a recursive scrape of the URL, public, with its
    credential and pair. The layer has no users yet, so they have no owner, as
@@ -170,7 +226,8 @@ unset.
    and gives the database's reason. If previews keep `user` busy, the check is
    skipped with a warning ([What a member can do](#what-a-member-can-do)). A
    failure stops the setup, so the log never says it is done. Without the keys
-   the step does nothing; with only some of them it fails.
+   the step does nothing; with only some of them it fails. With
+   `HOLOS_MEMBER_OPENSEARCH_MANAGED=true` it makes no OpenSearch user.
 5. Last, the log says "The persistence layer's setup is done."
 
 The owner's credentials end with the setup. Before supervisord starts the
@@ -402,23 +459,28 @@ footer shows "Onyx Development".
 
 The Holos PR images workflow (`.github/workflows/holos-pr-images.yml`) runs
 when a pull request to `holos` is opened, reopened or gets a new head. It
-builds two images from the head commit, not from the merge commit:
+builds these images from the head commit, not from the merge commit:
 
 | Image | Built from | Use in a preview |
 | --- | --- | --- |
 | `ghcr.io/holos-run/onyx-app:sha-<head sha>` | `app/Dockerfile` | The `image` of the preview stack: its api and mcp. |
 | `ghcr.io/holos-run/onyx-web:sha-<head sha>` | `web/Dockerfile` | The web server. By convention it has the same tag as `onyx-app`. |
+| `ghcr.io/holos-run/onyx-backend:sha-<head sha>` | `backend/Dockerfile` | The background of the shared data, when the pull request needs data of its own. Built only when the pull request changes a migration or `.holos/preview.yaml`. |
 
+- `onyx-app` has the label `run.holos.capabilities.schema`
+  ([The recipe](#the-recipe)). The Holos images workflow sets it too. The build
+  stops when the migrations have two newest revisions, since `alembic upgrade
+  head` would stop too.
 - Each image has one tag, `sha-` and the full 40-character sha of the head.
   A tag is written once: the workflow does not build an image whose tag
   exists, such as on a re-run or on a `holos-*` branch, which the Holos images
   workflow builds too.
-- The images of a head are ready when both tags exist. A controller sends a
+- The images of a head are ready when the tags of `onyx-app` and `onyx-web` exist. A controller sends a
   HEAD request for the manifest of each tag. When both return 200, it asks
   the Holos API for a preview stack. The HEAD request accepts the OCI image
   index media type, since the build pushes an index. A failed build leaves a
   tag missing, so the head never becomes ready.
-- Both packages are public, so a cluster pulls them and a controller checks
+- The packages are public, so a cluster pulls them and a controller checks
   them with no credential. If the organization's package settings ever make a
   new package private, make it public once by hand.
 - The workflow builds only a pull request whose head branch is on this fork.
@@ -576,5 +638,6 @@ documented in the same two `env.template` files, for the same check.
 - Move the web image to the nightly built from the upstream commit the rebase
   starts from, as `<tag>@sha256:<digest>`. Check its
   `org.opencontainers.image.revision` label.
-- Move the `ghcr.io/holos-run/*` images in `kinds/` to the new branch, then
+- Move the pinned `ghcr.io/holos-run/*` images in `kinds/` and
+  `.holos/preview.yaml` to the new branch, then
   pin them by digest once the workflow has published them.

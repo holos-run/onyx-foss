@@ -1,0 +1,59 @@
+# Checks .holos/preview.yaml, which says what a preview of a pull request runs on
+# a Holos cluster, with the checker of holos-run/capabilities. The same check
+# runs again when a cluster starts the preview.
+#
+# That repository is private. The secret CAPABILITIES_DEPLOY_KEY holds a deploy
+# key that can read it and nothing else. A pull request from another repository
+# gets no secret, so the check is skipped there, and such a pull request gets no
+# preview either.
+name: Holos recipe
+
+on:
+  pull_request:
+    branches:
+      - "holos"
+    paths:
+      - ".holos/**"
+      - ".github/workflows/holos-recipe.yml"
+
+permissions: {}
+
+concurrency:
+  group: holos-recipe-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # The head, as a preview reads it, and not the merge commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          sparse-checkout: .holos
+          path: app
+
+      # Move the commit when the clusters take new contracts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: holos-run/capabilities
+          ref: 51f2389448a0369fb8aee0b0fb1d47f0cce6448a
+          ssh-key: ${{ secrets.CAPABILITIES_DEPLOY_KEY }}
+          persist-credentials: false
+          path: capabilities
+
+      # No cache: a pull request from another repository can read the caches of
+      # this one, and a build cache holds the private code.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: capabilities/go.mod
+          cache: false
+
+      - name: Check the recipe
+        working-directory: capabilities
+        run: go run ./cmd/preview-recipe "$GITHUB_WORKSPACE/app/.holos/preview.yaml"

@@ -9,11 +9,18 @@
 #   onyxdotapp/onyx-web-server does not show a change to web/, so a preview of
 #   the pull request runs this image. By convention it has the same tag as
 #   onyx-app.
+# - ghcr.io/holos-run/onyx-backend:sha-<head sha>: the background of the data
+#   that previews share (backend/Dockerfile), only when the pull request may need
+#   data of its own: it changes a migration, or the recipe (.holos/preview.yaml).
+#
+# onyx-app has the label run.holos.capabilities.schema, the version of the
+# database schema (deployment/holos/schema_version.py). Previews with the same
+# version share their data.
 #
 # Each image gets one tag, sha-<the full 40-character sha of the head commit>,
 # never the merge commit and never a mutable tag. A controller knows the images
-# of a head are ready when both tags exist in the registry (a HEAD request for
-# the manifest of each returns 200). Then it asks the Holos API for a preview
+# of a head are ready when the tags of onyx-app and onyx-web exist in the registry
+# (a HEAD request for the manifest of each returns 200). Then it asks the Holos API for a preview
 # stack. See "Images of a pull request" in deployment/holos/README.md.
 #
 # It builds only pull requests whose head branch is on the fork itself. A
@@ -53,6 +60,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # The list of the pull request's files.
+      pull-requests: read
     env:
       # Makes metadata-action write the head commit, not the merge commit, in
       # the org.opencontainers.image.revision label and annotation.
@@ -72,6 +81,14 @@ jobs:
             context: web
             file: web/Dockerfile
             license: NOASSERTION
+          # The background of the shared data, for a pull request that may need
+          # data of its own.
+          - image: onyx-backend
+            context: backend
+            file: backend/Dockerfile
+            target: runtime
+            license: MIT
+            shared: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,19 +106,40 @@ jobs:
       # A tag is written once. A re-run, a reopen with the same head, or the
       # Holos images workflow on a holos-* branch may have pushed it already,
       # and a second build would point it at a new digest.
-      - id: exists
+      - id: needed
         env:
           REF: ghcr.io/holos-run/${{ matrix.image }}:sha-${{ github.event.pull_request.head.sha }}
+          SHARED: ${{ matrix.shared }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          build=true
           if docker buildx imagetools inspect "$REF" >/dev/null 2>&1; then
             echo "$REF exists; not building it again."
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
+            build=false
+          elif [ "$SHARED" = true ]; then
+            # GitHub lists at most 3000 files: with so many, build it.
+            files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
+              --jq '.[] | .filename, (.previous_filename // empty)')"
+            if [ "$(wc -l <<<"$files")" -lt 3000 ] &&
+              ! grep -qE '^(backend/alembic/versions/|\.holos/preview\.yaml$)' <<<"$files"; then
+              echo "No migration and no recipe changes; the shared data of holos serves."
+              build=false
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+      # A head from before the script has no label, and still gets its images.
+      - id: schema
+        if: steps.needed.outputs.build == 'true' && matrix.image == 'onyx-app'
+        run: |
+          if [ -f deployment/holos/schema_version.py ]; then
+            version="$(python3 deployment/holos/schema_version.py)"
+            echo "label=run.holos.capabilities.schema=$version" >> "$GITHUB_OUTPUT"
           fi
 
       - id: meta
-        if: steps.exists.outputs.exists != 'true'
+        if: steps.needed.outputs.build == 'true'
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/holos-run/${{ matrix.image }}
@@ -112,16 +150,19 @@ jobs:
             org.opencontainers.image.source=https://github.com/holos-run/onyx-foss
             org.opencontainers.image.licenses=${{ matrix.license }}
             org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
+            ${{ steps.schema.outputs.label }}
           # labels does not reach the annotations output, whose licenses
           # default is the repository's MIT.
           annotations: |
             org.opencontainers.image.licenses=${{ matrix.license }}
 
-      - if: steps.exists.outputs.exists != 'true'
+      - if: steps.needed.outputs.build == 'true'
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
+          # Empty for the entries that set none: the Dockerfile's last stage.
+          target: ${{ matrix.target }}
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

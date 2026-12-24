@@ -741,3 +741,18 @@ def test_half_an_s3_member_is_refused() -> None:
         )
 
     assert "HOLOS_MEMBER_S3_SECRET_ACCESS_KEY" in str(raised.value)
+
+
+def test_a_managed_opensearch_user_is_not_made() -> None:
+    steps = _run_ensure_layer_members(
+        _patch_layer(
+            None,
+            _ROLE,
+            "pg-secret",
+            HOLOS_MEMBER_S3_ACCESS_KEY_ID=None,
+            HOLOS_MEMBER_S3_SECRET_ACCESS_KEY=None,
+        )
+        + [patch(f"{_MOD}.HOLOS_MEMBER_OPENSEARCH_MANAGED", True)]
+    )
+
+    assert _step_names(steps) == ["postgres"]
