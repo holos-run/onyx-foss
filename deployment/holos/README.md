@@ -1,40 +1,31 @@
-# Onyx on the Holos API
+# Onyx on a Holos cluster
 
-This directory runs Onyx on the Holos API (holos-run/holos-api). The Holos
-images workflow (`.github/workflows/holos-images.yml`) builds the images from
+This directory runs a preview of each pull request to Onyx on a Holos cluster. The
+Holos images workflow (`.github/workflows/holos-images.yml`) builds the images from
 the `holos` branch, and the Holos PR images workflow builds those of a pull
 request ([Images of a pull request](#images-of-a-pull-request)).
 
 | File | What it is |
 | --- | --- |
-| `kinds/onyx-data.yaml` | The layer kind `onyx-data`, role `data`: the Postgres, Valkey, bucket and OpenSearch of one schema revision. |
-| `kinds/onyx-workers.yaml` | The layer kind `onyx-workers`, role `workers`: the Celery workers, beat and the indexing model server. It depends on `onyx-data`. |
-| `kinds/onyx-app.yaml` | The stack kind `onyx-app`: one Onyx preview, with nginx, the api, MCP, web and the inference model server. It depends on `onyx-data` and `onyx-workers`. |
-| `app/` | The image `onyx-app`: the api and mcp containers of a stack. |
-| `nginx/` | The image `onyx-nginx`: the container `app` of a stack. |
-| `model-server/` | The image `onyx-model-server`: the model server of a stack and of the workers layer. |
-| `schema_version.py` | Prints the version of the database schema, which the image workflows put in a label of `onyx-app`. |
 | `../../.holos/preview.yaml` | The recipe: what a preview runs, in terms of a cluster's capabilities ([The recipe](#the-recipe)). |
-| `layer-opensearch/` | The image `onyx-layer-opensearch-nginx`: nginx in front of the data layer's OpenSearch. |
-
-The distro renders these kinds into the `holos-api` namespace. The files
-here are the records that the distro renders, kept next to the code that
-runs in them. Change both together.
+| `app/` | The image `onyx-app`: the containers `api` and `mcp` of a preview. |
+| `nginx/` | The image `onyx-nginx`: the container `app` of a preview. |
+| `model-server/` | The image `onyx-model-server`: the model server of a preview and of the shared data's workers. |
+| `schema_version.py` | Prints the version of the database schema, which the image workflows put in a label of `onyx-app`. |
 
 ## The recipe
 
 `.holos/preview.yaml` says what a preview of a pull request runs, in terms of
-the capabilities that a Holos cluster offers. It takes the place of the three
-kinds, which stay until the previews that use them have moved. The contract of
+the capabilities that a Holos cluster offers. The contract of
 the file is in
 [the distro's page for app teams](https://github.com/holos-run/distro/blob/main/docs/pull-request-previews.md).
 
-| Part of the recipe | What it is | In the kinds |
-| --- | --- | --- |
-| `shared`: `db`, `cache`, `files`, `search` | A PostgreSQL database, a Valkey, a bucket and an OpenSearch. The platform runs them and makes their logins. | `onyx-data` |
-| `shared.workloads`: `workers` | `background` and `indexing`. It takes the admin logins for the setup, and then the writers' logins. | `onyx-workers` |
-| `modelAccess`: `model` | The platform's model gateway, for `workers` and `app` | the credential `anthropic-api-key` |
-| `workloads`: `app` | `app` (nginx), `api`, `mcp`, `web` and `model`, with the writers' logins | `onyx-app` |
+| Part of the recipe | What it is |
+| --- | --- |
+| `shared`: `db`, `cache`, `files`, `search` | A PostgreSQL database, a Valkey, a bucket and an OpenSearch. The platform runs them and makes their logins. |
+| `shared.workloads`: `workers` | `background` and `indexing`. It takes the admin logins for the setup, and then the writers' logins. |
+| `modelAccess`: `model` | The platform's model gateway, for `workers` and `app` |
+| `workloads`: `app` | `app` (nginx), `api`, `mcp`, `web` and `model`, with the writers' logins |
 
 **Previews share data by schema.** The label `run.holos.capabilities.schema` of
 `onyx-app` names the version of the schema: the revision of the newest migration
@@ -45,7 +36,7 @@ workers' code and no migration does not show that change. To try it, set
 `shared.pullRequest` to the number of the pull request, which gives it data of its
 own.
 
-**What differs from the kinds:**
+**Good to know:**
 
 - The platform makes the writer of PostgreSQL and the writer of OpenSearch. The
   setup only grants PostgreSQL's writer its rights. OpenSearch serves its security
@@ -73,136 +64,25 @@ GOPRIVATE=github.com/holos-run go run github.com/holos-run/capabilities/cmd/prev
 The workflow reads that repository with the deploy key in the secret
 `CAPABILITIES_DEPLOY_KEY`, at the commit that the workflow names.
 
-## Layers
+## The setup of the shared data
 
-A layer holds workloads and data services that one or more stacks share.
-An Onyx stack lists two shared layers, lowest first, and then its own app
-layer:
-
-1. `onyx-data`: data that does not depend on other data.
-2. `onyx-workers`: the workers, which depend on the data.
-3. The stack's own containers (the stack kind `onyx-app`): app, api, mcp,
-   web and model.
-
-A workload depends only on layers below its own layer.
-
-Create the two layers of a schema revision with `CreateLayer` of
-`holos.api.v1.LayerService`. Give the alembic revision at the head of
-`backend/alembic/versions/` as the parameter `schema` and as the schema
-revision. These are the `layer` fields of the two requests, in project `p`:
-
-```json
-{"kind": "projects/p/kinds/onyx-data", "parameters": {"schema": "6fb778103ec0"}, "schemaRevision": "6fb778103ec0"}
-{"kind": "projects/p/kinds/onyx-workers", "dependsOn": ["projects/p/layers/onyx-6fb7-data"], "schemaRevision": "6fb778103ec0"}
-```
-
-`ListLayers` with the filter `schema_revision = "6fb778103ec0"` finds the
-layers of the revision, and `state = STATE_READY` finds the ready ones.
-
-To run a fork commit other than the kind's, give the layer's `images`, by
-container name. Each image must be pinned by digest and come from a
-registry that the platform allows.
-
-### onyx-data
-
-holos-api makes:
-
-- `db`, a PostgresInstance, `cache`, a ValkeyInstance, and `files`, a Bucket
-  in the project's RustFS. Each has its own CA and credentials.
-- One Substrate actor, `layer-<layer>`, with two containers:
-  - `app`: nginx on port 80, from `layer-opensearch/`. It
-    sends requests to OpenSearch on `127.0.0.1:9200`, answers the readiness
-    probe `/_holos/ready`, and refuses the security API to all users except
-    `admin`.
-  - `opensearch`: one OpenSearch node, configured in
-    `kinds/onyx-data.yaml`. The index is on a
-    durable directory of 1 GiB. The admin password is a value that the
-    platform makes once for the layer (`generated`).
-- The secret `onyx`, which only the `workers` role takes (`takerRoles`). It
-  holds the owner credentials of each data service, so no stack gets it.
-  Scoped credentials for stacks are a later item. Its keys are the names
-  that Onyx reads:
-
-| Keys | Value |
-| --- | --- |
-| `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `DATABASE_CA_PEM` | The layer's Postgres, by TLS passthrough. Onyx verifies the server (`verify-full`) and starts TLS directly. |
-| `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_CA_PEM` | The layer's Valkey, by TLS passthrough. `REDIS_CA_PEM` turns on TLS. |
-| `FILE_STORE_BACKEND`, `S3_ENDPOINT_URL`, `S3_AWS_ACCESS_KEY_ID`, `S3_AWS_SECRET_ACCESS_KEY`, `S3_FILE_STORE_BUCKET_NAME`, `AWS_REGION_NAME` | The layer's bucket in the project's RustFS, at its in-project name over HTTP. The user can use this bucket only. The bucket exists, so Onyx does not make one. |
-| `OPENSEARCH_HOST`, `OPENSEARCH_REST_API_PORT`, `OPENSEARCH_USE_SSL`, `OPENSEARCH_ADMIN_USERNAME`, `OPENSEARCH_ADMIN_PASSWORD` | The layer's actor at its in-project name, port 80, over HTTP, as `admin`. |
-| `USER_AUTH_SECRET` | Signs Onyx's tokens. All stacks of the layer share it. |
-
-The layer is ready when the probe of `app` answers and the data services
-are ready. On gVisor, the first start of OpenSearch can take more than 4
-minutes, so the start polls the probe for 480 s.
-
-### onyx-workers
-
-holos-api makes one Substrate actor, `layer-<layer>`, with two containers:
-
-- `background`: the backend image. It runs
-  `backend/scripts/holos_layer_background.sh`, which runs
-  `alembic upgrade head`, then `python -m onyx.holos_layer_setup`, then
-  Onyx's supervisord with the Celery workers, beat and
-  `holos_layer_watch`. It takes all keys of the secret `onyx` from the data
-  layer.
-- `indexing`: the model server on `127.0.0.1:9000`. The background uses it
-  for indexing and inference.
-
-#### More than 32 variables
-
-Agent Substrate takes at most 32 variables in a container's env, each value
-at most 32 KiB, and has no env from a secret. The background has 42: its 11,
-the 26 keys of `onyx` and the 5 egress TLS variables. The stack's `api` and
-`mcp` have 37 and 38 with the 22 keys of `onyx-member`. For a container of
-more than 32, holos-api packs every variable but `PATH`, `HOME`, `LANG`,
-`LC_ALL`, `TZ`, the TLS variables and names that are not shell identifiers
-into one variable, `HOLOS_ENV`: one line `export NAME='value'` for each
-(holos-run/holos-api, `internal/substrate/envpack.go`). The commands of
-`background`, `api` and `mcp` unpack it first, with
-
-```sh
-if [ -n "${HOLOS_ENV:-}" ]; then eval "$HOLOS_ENV"; unset HOLOS_ENV; fi
-```
-
-`holos_layer_background.sh` runs the same line, so it works with or without
-the kind's wrapper. Every other container has far fewer than 32 and is not
-packed, so its image's own entrypoint needs no change. A new container that
-takes a secret must run the same line before its process, or stay within 32.
-
-The setup makes the Anthropic LLM provider with a placeholder key and the
-`holos.run docs` web connector. The egress gateway replaces the key with
-the project's credential `anthropic-api-key` in `x-api-key`. The key does
-not go into the actor. The kind's egress allows `holos.run` on port 443.
-
-#### Readiness
-
-The layer is ready when the background's log has this line:
-
-```text
-The layer's docs are indexed: <n> documents.
-```
-
-`holos_layer_watch` writes it once, after the setup and the first
-successful index. holos-api reads the actor's log from its Substrate worker
-pod and matches the pattern of `readiness.logMatch`. A layer that is not
-ready in 60 minutes fails.
-
-The background needs no change for this. A readiness
-probe is not possible, because the background answers no requests.
-
-#### The layer's setup
+A layer is one set of shared data: the databases, the bucket, the search index and the
+workers that several previews use. In the code the word is `layer`, as in
+`HOLOS_LAYER_*`. The container `background` of the workers runs
+`backend/scripts/holos_layer_background.sh`: `alembic upgrade head`, then
+`python -m onyx.holos_layer_setup`, then Onyx's supervisord with the Celery workers,
+beat and `holos_layer_watch`.
 
 `python -m onyx.holos_layer_setup` runs at each start of the background, before
 supervisord. Nothing else can do these steps: only the background reaches the
 layer's PostgreSQL, and only previews run an api. Each step is idempotent. The
-variables are in the kind `onyx-workers`. A step is off when its variables are
+variables are in the recipe. A step is off when its variables are
 unset.
 
 1. `setup_onyx` for the default schema, and the file store's bucket.
 2. With `HOLOS_LAYER_LLM_PROVIDER` (`anthropic`) and `HOLOS_LAYER_LLM_MODEL`
    (`claude-haiku-5-5`): one LLM provider named `Anthropic`, as the admin page
-   makes it, with the API key `placeholder`. The egress gateway puts the real
-   key in `x-api-key`; no real key is stored. The model is visible and is the
+   makes it, with the API key `placeholder`. No real key is stored. The model is visible and is the
    default chat model. A provider that exists keeps its key; only the default
    is set again. The log says "The layer's LLM provider is set: anthropic
    claude-haiku-5-5." With `HOLOS_LAYER_LLM_API_BASE`, the provider is at that
@@ -214,8 +94,8 @@ unset.
    Onyx's own default pair has none. One of that name that exists is left as it
    is. The beat starts its first index. The log says "The layer's web connector
    is set: https://holos.run/docs/."
-4. With the `HOLOS_MEMBER_*` keys of the secret `onyx`: the members' scoped
-   credentials ([What a member can do](#what-a-member-can-do)). It makes the
+4. With the `HOLOS_MEMBER_*` variables: the members' scoped
+   credentials ([What a preview can do with the shared data](#what-a-preview-can-do-with-the-shared-data)). It makes the
    member role, as the owner, grants it DML on the `public` schema and sets the
    default privileges for tables the owner makes later, then makes the
    OpenSearch user as `admin` through its admin API. The log says "The layer's
@@ -224,7 +104,7 @@ unset.
    "The layer's members can create a user: onyx_member." If the member cannot,
    the error says "A member of the layer (onyx_member) cannot create a user"
    and gives the database's reason. If previews keep `user` busy, the check is
-   skipped with a warning ([What a member can do](#what-a-member-can-do)). A
+   skipped with a warning ([What a preview can do with the shared data](#what-a-preview-can-do-with-the-shared-data)). A
    failure stops the setup, so the log never says it is done. Without the keys
    the step does nothing; with only some of them it fails. With
    `HOLOS_MEMBER_OPENSEARCH_MANAGED=true` it makes no OpenSearch user.
@@ -270,9 +150,9 @@ database every 15 s. When the pair has a successful index attempt, it logs
 attempt logs "The layer's docs failed to index: <reason>." once, and the watch
 continues, since Onyx tries again. Without `HOLOS_LAYER_DOCS_URL` it logs
 nothing and exits 0. supervisord restarts it only on an unexpected exit. The
-readiness of `onyx-workers` matches the first line verbatim.
+recipe's readiness of `workers` matches the first line.
 
-#### What a member can do
+## What a preview can do with the shared data
 
 The previews of a layer share its data by design, so a member can still read
 and change all of it: other previews' uploads and chats, and the documents in
@@ -326,107 +206,6 @@ locks out the other previews until the layer's admin sets it again. The
 OpenSearch admin password must pass OpenSearch's strength check; 32 random
 letters and digits do.
 
-## Stacks
-
-A stack is one Onyx preview. Create it with `CreateStack` of
-`holos.api.v1.StackService`, from the kind `onyx-app`, on the two layers of
-its schema revision, lowest first. This is the `stack` field of the
-request, in project `p`:
-
-```json
-{
-  "kind": "projects/p/kinds/onyx-app",
-  "layers": ["projects/p/layers/onyx-6fb7-data", "projects/p/layers/onyx-6fb7-workers"],
-  "image": "ghcr.io/holos-run/onyx-app:sha-<commit>@sha256:<digest>",
-  "labels": {"pr": "42"}
-}
-```
-
-- `image` goes into the `api` and `mcp` containers (`takesStackImage`). It
-  is the `onyx-app` image of the branch, which the Holos images workflow
-  builds (`app/Dockerfile`).
-- Give each image by digest. holos-api refuses a tag alone. The tag can
-  stay in front of the digest, as above. Get the digest from the push
-  (`docker buildx build --push --metadata-file`), or with
-  `docker buildx imagetools inspect ghcr.io/holos-run/onyx-app:sha-<commit>`.
-- `images` can replace the `web` image (`imageReplaceable`) for a branch
-  that changes `web/`: `{"web": "<image>@sha256:<digest>"}`. An entry for
-  `api` or `mcp` wins over `image`.
-- `labels` are yours, such as the pull request. `ListStacks` with the filter
-  `labels.pr = "42"` finds the stack of a pull request, and
-  `layers:"projects/p/layers/onyx-6fb7-data"` the stacks of a layer.
-
-holos-api refuses the create until both layers are `READY`, and refuses
-layers in the wrong order or of the wrong roles.
-
-### onyx-app
-
-holos-api runs one Substrate actor, `stack-<stack>`, with five containers
-on one network:
-
-| Container | Image | What it does |
-| --- | --- | --- |
-| `app` | `onyx-nginx` at `0938fdc` | nginx on port 80, where the router sends the actor's traffic. It has no command, so the image's entrypoint turns on the trusted header sign-in. Its args run nginx as one process. |
-| `api` | The stack's `image` | Waits for the member grants (`onyx.holos_layer_grant_wait`), then runs uvicorn on `127.0.0.1:8080`. |
-| `mcp` | The stack's `image` | Waits for the grants, then runs the MCP server on `127.0.0.1:8090`. |
-| `web` | DanswerAI's `onyx-web-server`, or the stack's `images.web` | The web server on `127.0.0.1:3000`. |
-| `model` | `onyx-model-server` | The inference model server on port 9000. |
-
-`api`, `mcp` and `web` get `WEB_DOMAIN`, the stack's URI, from `stackURI`.
-
-The probe of `app` is `/api/health` through nginx, so the stack is ready,
-and a woken stack answers, only when the api answers. The start polls for
-540 s.
-
-The stack runs no migrations and no `setup_onyx`
-(`SKIP_SETUP_ONYX_ON_STARTUP`): the layers did that once for every stack of
-the revision. The egress gateway puts the project's `anthropic-api-key` in
-the api's calls to Anthropic. The key does not go into the actor. Because
-of that https rule, holos-api mounts the egress gateway's trust bundle and
-sets `REQUESTS_CA_BUNDLE`, `SSL_CERT_FILE` and their kin to it in every
-container.
-
-#### Credentials
-
-The `api` and `mcp` containers take the secret `onyx-member` of the data
-layer: member credentials of the layer's Postgres, Valkey, bucket and
-OpenSearch, in the names that Onyx reads. A stack takes only a secret that
-the layer gives to the role `stack`. The data layer gives its owner secret
-`onyx` to the `workers` role only, so no stack gets the owner credentials.
-
-The members have limited rights ([What a member can do](#what-a-member-can-do)).
-holos-api generates the passwords as the data layer's
-generated values, the data layer gives them to the workers in `onyx` as
-`HOLOS_MEMBER_*`, and the background's setup, as the owner, makes the
-members at each start, then runs its workers with their credentials.
-`onyx-member` is one secret for every stack of the layer, not one per stack.
-
-| Service | Member | Made by |
-| --- | --- | --- |
-| PostgreSQL | `onyx_member`: DML on Onyx's tables, no DDL | the setup, with the owner's `CREATEROLE`, which the platform's graph gives |
-| OpenSearch | `onyx_member`: Onyx's documents, no index or security admin | the setup, as `admin` |
-| Bucket | the bucket's own user, limited to the one bucket | holos-api, with the bucket |
-| Valkey | the instance's one user, without `@admin` commands | the platform's graph |
-
-holos-api refuses a secret given to stacks that holds the owner's login of
-a Postgres. The PostgreSQL step needs the backend image of the fork's
-`holos` branch that makes the role itself (`put_postgres_member_role`): an
-older image waits for a role that nobody makes, and the layer fails.
-
-#### Sign-in
-
-`ONYX_TRUSTED_IDENTITY_HEADER=X-Auth-Request-Email` and
-`ONYX_TRUSTED_NAME_HEADER=X-Auth-Request-Preferred-Username` are set on
-`app` and `api`. The api reads the headers, and nginx sends the login page
-to the api's trusted header sign-in. The
-platform's gate signs the person in, removes the client's copies of the
-`X-Auth-Request-*` headers, and sets them. The gate must be the only path
-to the stack: a request that goes around it can claim any email and become
-that user. holos-api serves the stack's URI,
-`https://<stack>-<project>.<zone>`, through the gate only. The gate is a
-later item of the Holos API. Until it lands, nothing serves the URI, and a
-stack is reached only at its in-project name from inside the cluster.
-
 ## The app image
 
 `app/Dockerfile` builds the `api` and `mcp` image of a preview. It installs the same requirements as `backend/Dockerfile`,
@@ -434,7 +213,7 @@ and leaves out what a preview does not use:
 
 - **No browser.** Chromium, its OS libraries and Playwright's Node.js driver
   are about 1 GB. Only the web connector and the open_url tool's fallback use
-  them. The web connector runs in the workers layer's background, which keeps
+  them. The web connector runs in the shared data's background, which keeps
   `onyx-backend`. The image sets `OPEN_URL_PLAYWRIGHT_FALLBACK_ENABLED=false`.
 - **Smaller site-packages.** No test suites, pip, litellm's proxy UI or
   hf_xet, only the Google discovery documents that Onyx builds clients from,
@@ -463,7 +242,7 @@ builds these images from the head commit, not from the merge commit:
 
 | Image | Built from | Use in a preview |
 | --- | --- | --- |
-| `ghcr.io/holos-run/onyx-app:sha-<head sha>` | `app/Dockerfile` | The `image` of the preview stack: its api and mcp. |
+| `ghcr.io/holos-run/onyx-app:sha-<head sha>` | `app/Dockerfile` | The api and mcp of the preview. |
 | `ghcr.io/holos-run/onyx-web:sha-<head sha>` | `web/Dockerfile` | The web server. By convention it has the same tag as `onyx-app`. |
 | `ghcr.io/holos-run/onyx-backend:sha-<head sha>` | `backend/Dockerfile` | The background of the shared data, when the pull request needs data of its own. Built only when the pull request changes a migration or `.holos/preview.yaml`. |
 
@@ -477,7 +256,7 @@ builds these images from the head commit, not from the merge commit:
   workflow builds too.
 - The images of a head are ready when the tags of `onyx-app` and `onyx-web` exist. A controller sends a
   HEAD request for the manifest of each tag. When both return 200, it asks
-  the Holos API for a preview stack. The HEAD request accepts the OCI image
+  the cluster for a preview. The HEAD request accepts the OCI image
   index media type, since the build pushes an index. A failed build leaves a
   tag missing, so the head never becomes ready.
 - The packages are public, so a cluster pulls them and a controller checks
@@ -510,18 +289,15 @@ Left as it is, and refused by the egress allow list if reached:
   self-hosted one, such as OpenAI's, can fetch an encoding other than
   `cl100k_base`. The demo embeds with the self-hosted model.
 - The admin page that lists Onyx versions asks Docker Hub.
-- Connectors fetch what they index. In a preview, indexing runs in the layer.
+- Connectors fetch what they index. In a preview, the shared data's workers do the indexing.
 
 ## The web image
 
-`onyxdotapp/onyx-web-server` is DanswerAI's build of `onyx-dot-app/onyx`, not of
-this fork. Its labels say `org.opencontainers.image.licenses=NOASSERTION`, and
-that it holds the code of both the Community and the Enterprise editions:
-without a contract with DanswerAI, the Enterprise features may not be used
+A preview runs `onyx-web`, which the Holos PR images workflow builds from `web/` of the
+pull request. The image holds the code of both the Community and the Enterprise
+editions: without a contract with DanswerAI, the Enterprise features may not be used
 outside personal development or testing.
 
-- Holos does not publish it for a stack to run by default. The kind `onyx-app` names
-  DanswerAI's image by digest.
 - These files never set an Enterprise switch: not
   `NEXT_PUBLIC_ENABLE_PAID_EE_FEATURES` (a build-time value in the web image),
   and no license. The backend built from this fork has no `ee.onyx`, so it runs
@@ -529,18 +305,10 @@ outside personal development or testing.
 - If DanswerAI asks, the fork strips the remaining Enterprise pieces from what
   it ships.
 
-The web image and the api come from the same upstream commit:
-`nightly-latest-20261204` is labelled with `onyx-dot-app/onyx` revision
-`181eea91`, "fix(llm): complete Bedrock model catalog coverage across AWS
-regions (#19046)", which is the mirror commit this branch starts from. They
-still differ in what the mirror and the fork change: the mirror strips the
-Enterprise backend, and the fork adds its own commits. Each rebase brings a
-new skew to check.
-
 ## Sign-in behind the Holos gate
 
-A preview can sit behind the Holos API's gate: an oauth2-proxy that signs the
-person in through Keycloak and admits only people with a role in the stack's
+A preview sits behind the cluster's gate, which signs the
+person in through Keycloak and admits only people with a role in its
 project. Onyx then signs that person in too, with no password prompt of its
 own. It is a fork patch, off by default.
 
@@ -606,8 +374,8 @@ itself.
   included. Make sure there is none before you turn this on.
 - The previews of a layer share its users. A person who passes the gate signs
   in to the layer's account with the same email, in every preview of the
-  layer. So Keycloak's emails must be verified. oauth2-proxy refuses an
-  unverified email by default; keep it so.
+  layer. So Keycloak's emails must be verified. The gate refuses an
+  unverified email.
 - The first user of a layer becomes its admin, as with any sign-up.
 - The switch has no effect with an `onyx-nginx` image older than the script.
 
@@ -615,8 +383,8 @@ itself.
 `/auth/login`, which signs the person in again at once. To sign out, sign out
 of the gate.
 
-**Turn it on.** The kind `onyx-app` sets both variables on `app` and `api`, and
-`AUTH_TYPE` stays `basic`. A stack needs no schema change and no migration.
+**Turn it on.** The recipe sets both variables on `app` and `api`, and
+`AUTH_TYPE` stays `basic`. It needs no schema change and no migration.
 
 ## SKIP_SETUP_ONYX_ON_STARTUP
 
@@ -626,7 +394,7 @@ The variable is a fork patch. It is documented in
 here. It is not in the Helm chart or in `documentation/`, so the fork differs
 from upstream in as few files as possible, which keeps rebases simple.
 
-The `HOLOS_LAYER_*` variables of [The layer's setup](#the-layers-setup) are
+The `HOLOS_LAYER_*` variables of [The setup of the shared data](#the-setup-of-the-shared-data) are
 documented in the same two `env.template` files, for the same check.
 
 ## Updating after a rebase
@@ -635,9 +403,6 @@ documented in the same two `env.template` files, for the same check.
   its base digest, uv, copied files and model revision. Its build fails if
   `requirements/model_server.txt` no longer pins the torch version of its CPU
   wheel.
-- Move the web image to the nightly built from the upstream commit the rebase
-  starts from, as `<tag>@sha256:<digest>`. Check its
-  `org.opencontainers.image.revision` label.
-- Move the pinned `ghcr.io/holos-run/*` images in `kinds/` and
+- Move the pinned `ghcr.io/holos-run/*` images in
   `.holos/preview.yaml` to the new branch, then
   pin them by digest once the workflow has published them.

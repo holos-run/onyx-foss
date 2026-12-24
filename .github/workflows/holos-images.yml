@@ -1,10 +1,9 @@
-# Builds the images that the kinds of Onyx on the Holos API run, from
+# Builds the images that a preview of Onyx on a Holos cluster runs, from
 # ghcr.io/holos-run (deployment/holos/README.md): nginx with Onyx's config for
 # 127.0.0.1, the model server with CPU torch and the default embedding model,
-# the backend (backend/Dockerfile, target runtime), the app image of a preview
-# (deployment/holos/app/Dockerfile), and the nginx of the data layer's
-# OpenSearch. It does not build the web image: the kind onyx-app uses
-# DanswerAI's published onyxdotapp/onyx-web-server.
+# the backend (backend/Dockerfile, target runtime), and the app image of a preview
+# (deployment/holos/app/Dockerfile). It does not build the web image, which the
+# Holos PR images workflow builds for each pull request.
 #
 # onyx-app has the label run.holos.capabilities.schema, the version of the
 # database schema (deployment/holos/schema_version.py). The previews of pull
@@ -23,7 +22,7 @@ on:
 
 permissions: {}
 
-# Never cancelled: a kind may name the images of any commit on a holos or
+# Never cancelled: a recipe may name the images of any commit on a holos or
 # holos-* branch by its sha- tag, so every push must finish its build.
 concurrency:
   group: holos-images-${{ github.ref }}
@@ -47,7 +46,7 @@ jobs:
           - image: onyx-model-server
             context: backend
             file: deployment/holos/model-server/Dockerfile
-          # The image of the workers layer's background. Its build_ca_bundle
+          # The image of the shared data's background. Its build_ca_bundle
           # secret is optional and unset here.
           - image: onyx-backend
             context: backend
@@ -57,9 +56,6 @@ jobs:
           - image: onyx-app
             context: backend
             file: deployment/holos/app/Dockerfile
-          - image: onyx-layer-opensearch-nginx
-            context: deployment/holos/layer-opensearch
-            file: deployment/holos/layer-opensearch/Dockerfile
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

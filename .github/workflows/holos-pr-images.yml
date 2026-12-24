@@ -20,8 +20,8 @@
 # Each image gets one tag, sha-<the full 40-character sha of the head commit>,
 # never the merge commit and never a mutable tag. A controller knows the images
 # of a head are ready when the tags of onyx-app and onyx-web exist in the registry
-# (a HEAD request for the manifest of each returns 200). Then it asks the Holos API for a preview
-# stack. See "Images of a pull request" in deployment/holos/README.md.
+# (a HEAD request for the manifest of each returns 200). Then it makes a preview.
+# See "Images of a pull request" in deployment/holos/README.md.
 #
 # It builds only pull requests whose head branch is on the fork itself. A
 # pull request from another repository is skipped, so the push credential
